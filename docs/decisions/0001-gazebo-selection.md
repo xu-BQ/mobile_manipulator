@@ -45,7 +45,7 @@ Humble 官方推荐组合，LTS；使用 `ros-humble-ros-gz` 元包
   - Gazebo 兼容配对页面：https://gazebosim.org/docs/latest/ros_installation，查阅日期：2026‑12‑05
 - Gazebo 发布周期页面：https://gazebosim.org/docs/fortress/releases/，查阅日期：2026‑12‑05
 - Classic 公告：https://classic.gazebosim.org/blog/gazebo11，查阅日期：2026‑12‑05
-- 关键时间：Fortress EOL：2027‑05；Gazebo Classic 11 EOL：2025‑01‑29，已停止维护
+- 关键时间：Fortress EOL：2026‑9；Gazebo Classic 11 EOL：2025‑01‑29，已停止维护.Humble支持截止时间2027-5
 
 ## Decision 决定
 - 状态：`Pending`
