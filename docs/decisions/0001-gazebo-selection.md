@@ -44,6 +44,50 @@ Humble 官方推荐组合，LTS；使用 `ros-humble-ros-gz` 元包
   - xArm 系列包（`ros-humble-xarm-*`）在当前配置的 APT 源中无法定位，需考虑源码编译方案。
   - /usr/bin/gazebo、/usr/bin/gz 指向 Gazebo Classic 11.10.2；Classic 相关包存在。
   - `/usr/bin/gazebo`、`/usr/bin/gz` 指向 Gazebo Classic 11.10.2；Classic 相关包存在
+- **验证项**：Fortress 6.18.0 与 Classic 11.10.2 并存
+  - **命令或入口**：`ign gazebo --version` / `gazebo --version`
+  - **结果**：终端分别输出 6.18.0 与 11.10.2，双版本共存未发生冲突。
+  - **限制**：两个版本的底层通信机制（Ignition Transport vs. Gazebo Transport）互相独立，不可混用插件。
+
+- **验证项**：空世界及 Transport
+  - **命令或入口**：`ign gazebo -r empty.sdf` / `ign topic -l`
+  - **结果**：GUI 正常拉起，无致命报错，`ign topic` 能正常列出底层话题。
+  - **限制**：GUI 渲染需占用一定显卡/内存资源。
+
+- **验证项**：`/clock` 桥接
+  - **命令或入口**：`ros2 run ros_gz_bridge parameter_bridge /clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock`
+  - **结果**：桥接节点成功创建，`ros2 topic hz /clock` 可稳定接收到仿真时间。
+  - **限制**：必须显式通过桥接节点转换，ROS 2 原生节点才能使用仿真时间（需设置 `use_sim_time: True`）。
+
+- **验证项**：UR 官方 `ur_sim_control.launch.py`
+  - **命令或入口**：`ros2 launch ur_simulation_gz ur_sim_control.launch.py`
+  - **结果**：成功加载 UR 机械臂模型与 Fortress 仿真环境，无依赖报错。
+  - **限制**：需确保系统已安装 `ros-humble-ur-simulation-gz` 和 `ros-humble-gz-ros2-control`。
+
+- **验证项**：两个控制器 active
+  - **命令或入口**：`ros2 control list_controllers`
+  - **结果**：`joint_state_broadcaster` 和 `joint_trajectory_controller` 状态均显示为 `active`。
+  - **限制**：控制器加载依赖正确的 `ros2_control` 硬件接口插件配置。
+
+- **验证项**：`/joint_states` 约 500 Hz
+  - **命令或入口**：`ros2 topic hz /joint_states`
+  - **结果**：终端显示平均频率约为 500 Hz。
+  - **限制**：频率受仿真步长和 CPU 性能影响，过高会占用较多计算资源。
+
+- **验证项**：深度图 32FC1 约 20 Hz
+  - **命令或入口**：`ros2 topic echo /depth_camera --once --field encoding` / `ros2 topic hz /depth_camera`
+  - **结果**：encoding 输出为 `32FC1`，频率统计约为 20 Hz。
+  - **限制**：由于 Fuel 下载失败，此处使用的是本地 `depth_camera_sensor.sdf` 世界文件，且话题名为 `/depth_camera`，需手动进行桥接验证。
+
+- **验证项**：CameraInfo 和点云
+  - **命令或入口**：`ign topic -l | grep -E 'camera_info|point'`
+  - **结果**：Gazebo 原生端存在 `/camera_info` 和 `/depth_camera/points` 话题。
+  - **限制**：在之前的纯深度图桥接命令中，并未将这些话题一并桥接到 ROS 2，且缺乏 RGB 图像，无法完成完整的 RGBD 目标位姿解算。
+
+- **验证项**：RGBD Fuel 失败及本地资源缺失
+  - **命令或入口**：`ros2 launch ros_gz_sim_demos rgbd_camera.launch.py`
+  - **结果**：官方 Launch 尝试从 Fuel 下载 `rgbd_camera.sdf` 失败，导致 Gazebo Server 崩溃 (exit code 255)。
+  - **限制**：国内网络环境无法直连 Gazebo Fuel 服务器；本地 `ros_gz_sim_demos` 包内仅包含 launch 文件，缺失默认的 sdf 世界文件。后续验证必须显式指定本地已有的 SDF 路径（如 `gz_args:="-r /usr/share/.../depth_camera_sensor.sdf"`）。
 - 官方资料：
   - Gazebo 兼容配对页面：https://gazebosim.org/docs/latest/ros_installation，查阅日期：2026‑12‑05
 - Gazebo 发布周期页面：https://gazebosim.org/docs/fortress/releases/，查阅日期：2026‑12‑05
@@ -51,9 +95,24 @@ Humble 官方推荐组合，LTS；使用 `ros-humble-ros-gz` 元包
 - 关键时间：Fortress EOL：2026‑9；Gazebo Classic 11 EOL：2025‑01‑29，已停止维护.Humble支持截止时间2027-5
 
 ## Decision 决定
-- 状态：`Pending`
-- 策略：优先验证候选 **Fortress + ros_gz**；验证通过后作为主仿真环境；如果出现阻塞性兼容问题，临时回退到 Classic + gazebo_ros。
-- 备注：回退方案仅作为临时应急手段，不建议长期交付使用。
+**Status**: `Accepted for Stage 1` (注：仅代表通过阶段 0 调研，允许进入阶段 1，尚非全项目最终验收)
+**决策内容与理由**：
+1. **为什么目前选择 Fortress 作为主线，而不是立即回退 Classic？**
+   - **官方长期支持**：Fortress 是 Gazebo 目前与 ROS 2 Humble 官方推荐的 LTS（长期支持）配对版本，而 Classic 已经 EOL（停止维护），继续依赖 Classic 存在安全和生态断供风险。
+   - **链路已跑通**：在阶段 0 的实测中，Fortress 成功实现了空世界渲染、`/clock` 桥接、UR 机械臂仿真、双控制器激活（500Hz 状态反馈），以及深度相机话题（20Hz）的稳定桥接。核心感知与控制链路已被证实可用，没有必须回退的致命缺陷。
+2. **RGBD 资源失败对项目有什么影响，准备在哪一步正面处理？**
+   - **影响**：官方提供的 `rgbd_camera.launch.py` 默认依赖 Gazebo Fuel 从外网拉取 `rgbd_camera.sdf`。由于国内网络限制，该下载失败会导致 Gazebo Server 崩溃（exit 255），阻碍了开箱即用的 RGBD 测试。
+   - **处理计划**：在**阶段 0** 已通过直接指定本地 `depth_camera_sensor.sdf` 的路径绕过了该问题，验证了纯深度图链路。在**阶段 1** 中，将正面处理此问题：即自行编写或修改本地的 `.sdf` 模型（整合 RGB 和深度），并在 launch 文件中显式配置 `ros_gz_bridge` 参数，彻底摆脱对 Fuel 网络的依赖。
+3. **旧 `ign_ros2_control` 插件名弃用警告如何处理，是否现在修改 `/opt/ros`？**
+   - **处理策略**：**绝对不修改 `/opt/ros` 下的系统文件**。直接修改系统目录会导致后续 `apt` 升级时发生包冲突或被覆盖。
+   - **应对方案**：当前的弃用警告（Deprecated warning）不影响控制器加载和功能运行，暂时容忍。后续在编写我们自己的 URDF/Xacro 时，在 `<gazebo>` 标签中直接使用新的 `gz_ros2_control` 命名空间，或者通过项目工作空间（Workspace）的 Launch 文件进行重映射（Remap）来消除警告。
+4. **保留 Classic 的目的和回退触发条件是什么？**
+   - **目的**：作为兜底方案。防止在 Fortress 迁移过程中遇到不可逾越的深坑导致项目进度停滞；同时，部分旧的遗留代码或第三方插件可能仍强依赖 Classic 生态。
+   - **回退触发条件**：若在阶段 1 及后续开发中，遇到以下情况且短期内无法解决：
+     1. 机械臂核心控制插件在 Fortress 下存在严重 Bug 导致无法抓取。
+     2. URDF 模型转换为 SDF 时出现严重的几何/物理失真。
+     3. 关键传感器（如特定类型的激光雷达或相机）在 Fortress 下完全找不到替代插件。
+   - **触发后动作**：立即切换至候选方案 `Classic + gazebo_ros` 继续开发，并重新评估该决策。
 
 ## Consequences 后果
 
