@@ -1,0 +1,16 @@
+# colcon artifacts, if generated inside the repository
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+
+# Editors
+.vscode/
+.idea/
