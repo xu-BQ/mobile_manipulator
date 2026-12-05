@@ -38,9 +38,12 @@ Humble 官方推荐组合，LTS；使用 `ros-humble-ros-gz` 元包
 
 ## Experimental Evidence 实验数据
 - 本地实测：
-  - `/usr/bin/gazebo`、`/usr/bin/gz` 指向 Gazebo Classic 11.10.2；Classic 相关包 `gazebo_ros`、`gazebo_plugins`、`gazebo_ros2_control` 存在
-  - 本地未发现 `ros_gz` 包；仅存在部分 `libignition-*`，不足以确认 Fortress 完整安装
-  - Fortress、`ros_gz` 在 APT 候选列表中，可以安装
+  - 当前已安装 `ros2_control`、`ros2_controllers` 等基础控制框架包；
+  - 经 `apt-cache policy` 确认，`ros-humble-gz-ros2-control`（对应 Fortress 控制接口）在 APT 源中有候选版本，当前未安装，可安装；
+  - UR 系列包（`ros-humble-ur-description`、`ros-humble-ur-simulation-gz` 等）在 APT 源中有候选版本，当前未安装，可安装；
+  - xArm 系列包（`ros-humble-xarm-*`）在当前配置的 APT 源中无法定位，需考虑源码编译方案。
+  - /usr/bin/gazebo、/usr/bin/gz 指向 Gazebo Classic 11.10.2；Classic 相关包存在。
+  - `/usr/bin/gazebo`、`/usr/bin/gz` 指向 Gazebo Classic 11.10.2；Classic 相关包存在
 - 官方资料：
   - Gazebo 兼容配对页面：https://gazebosim.org/docs/latest/ros_installation，查阅日期：2026‑12‑05
 - Gazebo 发布周期页面：https://gazebosim.org/docs/fortress/releases/，查阅日期：2026‑12‑05
