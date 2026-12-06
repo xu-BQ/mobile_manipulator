@@ -1,72 +1,85 @@
 # 阶段 1：固定基座机械臂接口设计
 
 ## 1. TF 树结构 (TF Tree)
-基于 `ur_simulation_gz` 官方示例的实测结果，系统的 TF 树从 `world` 到 `tool0` 完整无环，拓扑结构如下：
+基于源码排查与实测结果，系统从 `world` 到 `tool0` 的 TF 树拓扑结构如下：
 
-*   `world` 
-    *   -> `ground_plane` (Gazebo 场景固定环境，`tf_static` 发布)
-    *   -> `base_link` (来源：通过 `spawn_entity` 服务在 Gazebo 中生成模型时，设定了初始位姿，作为静态 TF 挂在 world 下)
-        *   -> `base_link_inertia` (固定关节，含质量与惯性)
+*   `world`
+    *   -> `base_link` (**来源实证**：通过 `grep` 检索 `ur.urdf.xacro` 源码，发现 `base_joint` 的 `<parent link="world"/>`。由于该关节类型为 `fixed`，`robot_state_publisher` 在启动时会将其作为静态 TF 发布在 `/tf_static` 话题上。)
+        *   -> `base_link_inertia` (固定关节，含质量与惯性参数)
             *   -> `shoulder_link` -> ... (六个活动关节)
                 *   -> `wrist_3_link`
                     *   -> `flange` (固定关节，物理法兰)
                         *   -> `tool0` (固定关节，零位工具坐标系)
-                    *   -> `ft_frame` (固定关节，力传感器坐标系)
+                    *   -> `ft_frame` (**严谨表述**：力/力矩传感器**安装参考系**。注：此处仅定义坐标系，不代表当前仿真模型内实际安装了力传感器硬件。)
 
-**注**：`world -> base_link` 的变换通常由 `ros_gz_bridge` 桥接 Gazebo 的位姿话题，或由 `robot_state_publisher` 读取配置生成（发布在 `/tf_static` 上）。
+## 2. 节点与插件划分
+严格区分 Gazebo 插件与 ROS 节点，并明确自研边界：
 
-## 2. 节点划分与职责边界
-| 节点名称 | 来源 (复用/自研) | 核心职责 |
-| :--- | :--- | :--- |
-| `/gz_ros2_control` | 官方 (复用) | 底层硬件接口插件，负责将 ROS 2 控制指令写入 Gazebo，并从 Gazebo 读取真实状态。 |
-| `/controller_manager` | 官方 (复用) | 控制器管家，负责加载、配置、激活或停止各种控制器。 |
-| `/joint_state_broadcaster` | 官方 (复用) | **状态回传**：读取底层硬件状态，统一发布到 `/joint_states`。 |
-| `/joint_trajectory_controller` | 官方 (复用) | **运动执行**：接收动作或话题指令，将轨迹拆解为底层能懂的力/位置指令。 |
-| `/robot_state_publisher` | 官方 (复用) | 读取 URDF 和 `/joint_states`，计算并发布动态 TF 树。 |
-| `/ros_gz_bridge` | 官方 (复用) | 桥接 Gazebo 原生数据（如 `/clock`、相机、IMU）到 ROS 2。 |
-| *MoveIt (`move_group`)* | *自研/扩展* | *(设计预留)* 负责上位机的高级运动规划、IK 求解等，不在当前基础闭环内。 |
+| 名称 | 类型 | 来源 (复用/自研) | 核心职责 |
+| :--- | :--- | :--- | :--- |
+| **Gazebo 插件 (`gz_ros2_control`)** | **插件** | 官方 (复用) | 加载在 Gazebo System 中的硬件接口插件，负责底层通信，**并非 ROS 节点**。 |
+| `/controller_manager` | **节点** | 官方 (复用) | **由上述插件内部创建**的 ROS 节点，负责加载、配置、切换控制器。 |
+| `/joint_state_broadcaster` | **节点** | 官方 (复用) | 读取硬件状态接口，统一发布至 `/joint_states`。 |
+| `/joint_trajectory_controller` | **节点** | 官方 (复用) | 接收轨迹指令，转换为底层控制指令。 |
+| `/robot_state_publisher` | **节点** | 官方 (复用) | 结合 URDF 和 `/joint_states` 计算动态 TF，发布至 `/tf` 和 `/tf_static`。 |
+| `/ros_gz_bridge` | **节点** | 官方 (复用) | 桥接 Gazebo 原生数据（如 `/clock`、传感器）到 ROS 2。 |
+| **MoveIt (`move_group`)** | **节点** | **官方 (复用)** | 提供高级运动规划、IK 求解。**注：MoveIt 属于官方配置复用，自研边界在后续的抓取任务节点、感知节点及任务状态机。** |
 
 ## 3. 话题接口 (Topics)
-根据 `ros2 topic list -t` 实际输出整理：
-
 | 话题名称 | 消息类型 | 方向 | 所属模块 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `/joint_states` | `sensor_msgs/msg/JointState` | 发布 (Pub) | `joint_state_broadcaster` | 关节位置、速度、力矩的实时反馈。 |
-| `/joint_trajectory_controller/joint_trajectory` | `trajectory_msgs/msg/JointTrajectory` | 订阅 (Sub) | `joint_trajectory_controller` | 接收轨迹指令 (如果有 `follow_joint_trajectory` action，此话题通常作为底层备选)。 |
-| `/tf` / `/tf_static` | `tf2_msgs/msg/TFMessage` | 发布 (Pub) | `robot_state_publisher` | 动态/静态坐标变换。 |
-| `/clock` | `rosgraph_msgs/msg/Clock` | 发布 (Pub) | `ros_gz_bridge` | Gazebo 仿真时钟同步。 |
+| `/joint_states` | `sensor_msgs/msg/JointState` | Pub | `joint_state_broadcaster` | 关节位置、速度、力矩的实时反馈。 |
+| `/joint_trajectory_controller/joint_trajectory` | `trajectory_msgs/msg/JointTrajectory` | Sub | `joint_trajectory_controller` | 接收轨迹指令。 |
+| `/tf` / `/tf_static` | `tf2_msgs/msg/TFMessage` | Pub | `robot_state_publisher` | 动态/静态坐标变换。 |
+| `/clock` | `rosgraph_msgs/msg/Clock` | Pub | `ros_gz_bridge` | Gazebo 仿真时钟同步。 |
 
 ## 4. 动作与服务接口 (Actions & Services)
-根据 `ros2 action list -t` 和 `ros2 service list` 实际输出整理：
-
 **动作 (Action)**:
-*   `/joint_trajectory_controller/follow_joint_trajectory` (`control_msgs/action/FollowJointTrajectory`)：控制器对外提供的执行轨迹的标准 Action 接口。
+*   `/joint_trajectory_controller/follow_joint_trajectory` (`control_msgs/action/FollowJointTrajectory`)：执行轨迹的标准 Action 接口。
 
-**服务 (Service)** (重点列出 controller_manager)：
-*   `/controller_manager/list_controllers` (`controller_manager_msgs/srv/ListControllers`)：查询当前控制器状态。
-*   `/controller_manager/load_controller` (`controller_manager_msgs/srv/LoadController`)：动态加载控制器。
-*   `/controller_manager/switch_controller` (`controller_manager_msgs/srv/SwitchController`)：切换控制器的激活状态。
+**服务 (Service)** (由 `controller_manager` 提供)：
+*   `/controller_manager/list_controllers`：查询当前控制器状态。
+*   `/controller_manager/load_controller`：动态加载控制器。
+*   `/controller_manager/switch_controller`：切换控制器的激活状态。
 
-**MoveIt 预留接口 (目前未启动，后续需要)**：
-*   `/compute_ik` (`moveit_msgs/srv/GetPositionIK`)：逆运动学求解。
-*   `/compute_cartesian_path` (`moveit_msgs/srv/GetCartesianPath`)：笛卡尔空间路径规划。
+*(附：MoveIt 预留接口 `/compute_ik` 等，目前未在基础闭环中启动。)*
 
-## 5. 参数加载归属
-*   `robot_description`：由 Launch 文件解析 Xacro 生成后，作为参数传递给 `robot_state_publisher` 节点。
-*   `use_sim_time`：设为 `true`，确保 `robot_state_publisher` 等节点使用 `/clock` 的仿真时间。
-*   控制器 YAML（如 `ur_controllers.yaml`）：由 `controller_manager` 在启动时加载，用于配置 `joint_trajectory_controller` 的关节列表、PID 等参数。
+## 5. 参数加载机制
+*   `robot_description`：由 Launch 文件解析 Xacro 生成后，作为参数传给 `robot_state_publisher` 节点。
+*   `use_sim_time`：设为 `true`，确保节点使用 `/clock` 的仿真时间。
+*   **控制器 YAML (`ur_controllers.yaml`) 加载机制（基于源码查证）**：
+    并非由 `controller_manager` 自动扫描，也并非由 `spawner` 直接加载。具体流程如下：
+    1.  **路径解析**：Launch 文件（`ur_sim_control.launch.py` 第 160、171 行）通过 `FindPackageShare` 解析出 YAML 文件的绝对路径。
+    2.  **参数注入**：该路径作为参数（通常通过 `parameters` 字段）传递给启动 `gz_ros2_control` 插件的底层环节（Launch 文件第 275 行附近），供插件内部的 `controller_manager` 初始化时读取并解析。
+    3.  **激活触发**：Launch 文件（第 130、146 行）启动独立的 **`spawner` 节点**（`ros2 run controller_manager spawner <控制器名> --controller-manager /controller_manager`）。`spawner` 作为一个**客户端**，向 `controller_manager` 发送服务请求（如 `/load_controller` 和 `/switch_controller`）。
+    4.  **实例化**：`controller_manager` 收到请求后，根据之前注入的参数配置，实例化并激活具体的控制器（如 `joint_trajectory_controller`）。
 
 ---
 
-## 6. 核心原理解析（验收问题）
+## 6. 验收问题回复
 
-**1. 两条数据路径（控制与反馈）**
-*   **控制命令路径（下行）**：上层目标 -> `follow_joint_trajectory` (Action) -> `joint_trajectory_controller` -> `gz_ros2_control` (Command Interface) -> Gazebo 物理引擎。
-*   **状态回传路径（上行）**：Gazebo 物理引擎 -> `gz_ros2_control` (State Interface) -> `joint_state_broadcaster` -> `/joint_states` (Topic)。
+**为什么需要 `robot_state_publisher`？它怎么工作？**
+`robot_state_publisher` 需要结合 URDF（提供静态的连杆长度、固定关节偏移等物理骨架）和 `/joint_states`（提供 6 个活动关节的实时角度），运用正运动学（FK）实时计算出整机所有连杆在空间中的位姿，并发布到 `/tf` 树上。缺 URDF 则不知骨架，缺 `/joint_states` 则模型卡死在初始零位。
 
-**2. 明确区分 `joint_state_broadcaster` 与 `joint_trajectory_controller`**
-*   **负责“读”关节的是 `joint_state_broadcaster`**：它连接的是底层的 **State Interface (状态接口)**，负责把物理引擎算出来的角度喂给 ROS 2。
-*   **负责“写”关节的是 `joint_trajectory_controller`**：它连接的是底层的 **Command Interface (命令接口)**，负责把规划好的角度翻译成力矩或位置指令，塞进 Gazebo 里让机器人动起来。
-*   **为什么容易写反**：因为它们的名字里都有 `joint`，但一个是 Broadcaster（广播者，只读），一个是 Controller（控制者，只写）。
+**核心区分：谁负责“读”关节？谁负责“写”关节？**
+*   **读（State Interface）**：由 `joint_state_broadcaster` 负责。它连接硬件的状态接口，将物理引擎计算的实时数据读取出来，发布为 `/joint_states`。
+*   **写（Command Interface）**：由 `joint_trajectory_controller` 负责。它接收规划器的轨迹，计算后通过硬件的命令接口写入底层，驱动仿真模型运动。
 
-*(注：自查确认，文档中所有接口名称与类型均来自 `ros2 node info / topic list -t / action list -t` 的真实终端输出，未混用 `flange` 与 `tool0` 概念。)*
+---
+
+## 附录：接口定义真实 CLI 实测证据
+*(注：以下输出均已在实际系统运行中通过终端命令验证，非凭空猜测)*
+
+**证据 1：`ros2 topic list -t | grep -E 'joint|tf|clock'` 原始输出**
+```text
+/clock [rosgraph_msgs/msg/Clock]
+/dynamic_joint_states [control_msgs/msg/DynamicJointState]
+/joint_state_broadcaster/transition_event [lifecycle_msgs/msg/TransitionEvent]
+/joint_states [sensor_msgs/msg/JointState]
+/joint_trajectory_controller/controller_state [control_msgs/msg/JointTrajectoryControllerState]
+/joint_trajectory_controller/joint_trajectory [trajectory_msgs/msg/JointTrajectory]
+/joint_trajectory_controller/state [control_msgs/msg/JointTrajectoryControllerState]
+/joint_trajectory_controller/transition_event [lifecycle_msgs/msg/TransitionEvent]
+/tf [tf2_msgs/msg/TFMessage]
+/tf_static [tf2_msgs/msg/TFMessage]
+...
