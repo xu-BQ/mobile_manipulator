@@ -1,0 +1,46 @@
+# 差速底盘控制器配置（阶段 2 第 1 小步：只有底盘，没有机械臂/相机）
+#
+# 速度指令走 diff_drive_controller 的 ~/cmd_vel_unstamped 话题，
+# 实际完整名是 /diff_drive_controller/cmd_vel_unstamped。
+# 里程计用关节位置反馈（position_feedback: true），发布 odom -> base_footprint。
+
+controller_manager:
+  ros__parameters:
+    update_rate: 100
+    use_sim_time: true
+
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+
+    diff_drive_controller:
+      type: diff_drive_controller/DiffDriveController
+
+diff_drive_controller:
+  ros__parameters:
+    left_wheel_names: ["left_wheel_joint"]
+    right_wheel_names: ["right_wheel_joint"]
+    wheels_per_side: 1
+    wheel_separation: 0.34
+    wheel_radius: 0.05
+    wheel_separation_multiplier: 1.0
+    left_wheel_radius_multiplier: 1.0
+    right_wheel_radius_multiplier: 1.0
+
+    odom_frame_id: odom
+    base_frame_id: base_footprint
+    publish_rate: 50.0
+    enable_odom_tf: true
+
+    # 速度指令用未加时间戳的 Twist（Nav2 Humble 默认发 Twist）
+    use_stamped_vel: false
+
+    # 里程计由左右轮的实际位置积分得到，不用指令值
+    position_feedback: true
+    open_loop: false
+
+    cmd_vel_timeout: 0.5
+    publish_limited_velocity: false
+    velocity_rolling_window_size: 10
+
+    pose_covariance_diagonal: [0.001, 0.001, 0.001, 0.001, 0.001, 0.01]
+    twist_covariance_diagonal: [0.001, 0.001, 0.001, 0.001, 0.001, 0.01]
