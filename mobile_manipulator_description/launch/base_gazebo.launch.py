@@ -13,7 +13,7 @@ def generate_launch_description():
     desc_share = get_package_share_directory("mobile_manipulator_description")
     gz_share = get_package_share_directory("ros_gz_sim")
 
-    xacro_file = os.path.join(desc_share, "urdf", "base.urdf.xacro")
+    xacro_file = os.path.join(desc_share, "urdf", "mobile_manipulator.urdf.xacro")
     robot_description = ParameterValue(Command(["xacro ", xacro_file]), value_type=str)
 
     # 系统自带的 empty.sdf 只加载 Physics / UserCommands / SceneBroadcaster / Contact
@@ -91,6 +91,17 @@ def generate_launch_description():
         output="screen",
     )
 
+    # 臂的控制器名保持 joint_trajectory_controller，与阶段 1 一致
+    spawn_jtc = Node(
+        package="controller_manager",
+        executable="spawner",
+        arguments=[
+            "joint_trajectory_controller",
+            "--controller-manager", "/controller_manager",
+        ],
+        output="screen",
+    )
+
     return LaunchDescription([
         gz_sim,
         clock_bridge,
@@ -101,4 +112,5 @@ def generate_launch_description():
         # controller_manager 由 gz_ros2_control 插件在模型生成后才创建，故依次延后
         TimerAction(period=4.0, actions=[spawn_jsb]),
         TimerAction(period=5.0, actions=[spawn_diff_drive]),
+        TimerAction(period=6.0, actions=[spawn_jtc]),
     ])

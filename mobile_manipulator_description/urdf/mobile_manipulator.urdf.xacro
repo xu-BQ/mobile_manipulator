@@ -1,0 +1,285 @@
+<?xml version="1.0"?>
+<robot name="mobile_manipulator" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- UR5e 只引入宏定义，不在这里生成模型 -->
+  <xacro:include filename="$(find ur_description)/urdf/ur_macro.xacro"/>
+
+  <!-- ============ 尺寸与质量参数 ============ -->
+  <xacro:property name="wheel_radius" value="0.05"/>
+  <xacro:property name="wheel_width" value="0.025"/>
+  <xacro:property name="wheel_separation" value="0.34"/>
+  <xacro:property name="wheel_mass" value="0.2"/>
+
+  <xacro:property name="base_length" value="0.42"/>
+  <xacro:property name="base_width" value="0.30"/>
+  <xacro:property name="base_height" value="0.10"/>
+  <!-- 底盘质量 40 kg：由力矩平衡反解。
+       UR5e 水平前伸时臂质心约在 base 系 x=+0.47，支撑边界（前万向轮）x=+0.17，
+       要满足 18.4*0.47/(m+18.4) < 0.17 需 m > 32.5 kg，取 40 留余量。 -->
+  <xacro:property name="base_mass" value="40.0"/>
+  <xacro:property name="base_z" value="0.10"/>
+
+  <xacro:property name="caster_radius" value="0.02"/>
+  <xacro:property name="caster_mass" value="0.1"/>
+  <xacro:property name="caster_offset_x" value="0.17"/>
+  <xacro:property name="caster_offset_z" value="-0.08"/>
+
+  <xacro:property name="camera_mass" value="0.05"/>
+
+  <!-- 机械臂安装位（相对 base_chassis 中心；chassis 上表面在 z=+0.05） -->
+  <xacro:property name="arm_mount_x" value="-0.05"/>
+  <xacro:property name="arm_mount_y" value="0.0"/>
+  <xacro:property name="arm_mount_z" value="0.05"/>
+
+  <material name="light_grey">
+    <color rgba="0.7 0.7 0.7 1.0"/>
+  </material>
+  <material name="dark_grey">
+    <color rgba="0.2 0.2 0.2 1.0"/>
+  </material>
+
+  <!-- ============ 底盘 ============ -->
+  <!-- 注意：底盘 link 叫 base_chassis 而不是 base_link。
+       ur_macro.xacro 里的 base_joint 会把 UR 自己的 base_link 生成为
+       parent 的子节点，若底盘也叫 base_link 就会重名。 -->
+  <link name="base_footprint"/>
+
+  <joint name="base_footprint_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_chassis"/>
+    <origin xyz="0 0 ${base_z}" rpy="0 0 0"/>
+  </joint>
+
+  <link name="base_chassis">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="${base_length} ${base_width} ${base_height}"/>
+      </geometry>
+      <material name="light_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="${base_length} ${base_width} ${base_height}"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="${base_mass}"/>
+      <inertia
+        ixx="${base_mass / 12.0 * (base_width * base_width + base_height * base_height)}"
+        ixy="0" ixz="0"
+        iyy="${base_mass / 12.0 * (base_length * base_length + base_height * base_height)}"
+        iyz="0"
+        izz="${base_mass / 12.0 * (base_length * base_length + base_width * base_width)}"/>
+    </inertial>
+  </link>
+
+  <!-- ============ 驱动轮 ============ -->
+  <xacro:macro name="wheel_link" params="prefix side">
+    <link name="${prefix}_wheel_link">
+      <visual>
+        <origin xyz="0 0 0" rpy="1.5707963268 0 0"/>
+        <geometry>
+          <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
+        </geometry>
+        <material name="dark_grey"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="1.5707963268 0 0"/>
+        <geometry>
+          <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
+        </geometry>
+      </collision>
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="${wheel_mass}"/>
+        <inertia
+          ixx="${wheel_mass / 12.0 * (3.0 * wheel_radius * wheel_radius + wheel_width * wheel_width)}"
+          ixy="0" ixz="0"
+          iyy="${wheel_mass / 12.0 * (3.0 * wheel_radius * wheel_radius + wheel_width * wheel_width)}"
+          iyz="0"
+          izz="${wheel_mass * wheel_radius * wheel_radius / 2.0}"/>
+      </inertial>
+    </link>
+
+    <joint name="${prefix}_wheel_joint" type="continuous">
+      <parent link="base_chassis"/>
+      <child link="${prefix}_wheel_link"/>
+      <origin xyz="0 ${side * wheel_separation / 2.0} ${-wheel_radius}" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/>
+    </joint>
+
+    <gazebo reference="${prefix}_wheel_link">
+      <mu1>1.0</mu1>
+      <mu2>1.0</mu2>
+    </gazebo>
+  </xacro:macro>
+
+  <xacro:wheel_link prefix="left" side="1"/>
+  <xacro:wheel_link prefix="right" side="-1"/>
+
+  <!-- ============ 万向轮（被动，无驱动） ============ -->
+  <xacro:macro name="caster" params="prefix x_sign">
+    <link name="${prefix}_caster_link">
+      <visual>
+        <geometry>
+          <sphere radius="${caster_radius}"/>
+        </geometry>
+        <material name="dark_grey"/>
+      </visual>
+      <collision>
+        <geometry>
+          <sphere radius="${caster_radius}"/>
+        </geometry>
+      </collision>
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="${caster_mass}"/>
+        <inertia ixx="0.000016" ixy="0" ixz="0" iyy="0.000016" iyz="0" izz="0.000016"/>
+      </inertial>
+    </link>
+
+    <joint name="${prefix}_caster_joint" type="continuous">
+      <parent link="base_chassis"/>
+      <child link="${prefix}_caster_link"/>
+      <origin xyz="${x_sign * caster_offset_x} 0 ${caster_offset_z}" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/>
+    </joint>
+
+    <gazebo reference="${prefix}_caster_link">
+      <mu1>0.1</mu1>
+      <mu2>0.1</mu2>
+    </gazebo>
+  </xacro:macro>
+
+  <xacro:caster prefix="front" x_sign="1"/>
+  <xacro:caster prefix="rear" x_sign="-1"/>
+
+  <!-- ============ 深度相机 ============ -->
+  <link name="camera_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.03 0.08 0.03"/>
+      </geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.03 0.08 0.03"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="${camera_mass}"/>
+      <inertia
+        ixx="${camera_mass / 12.0 * (0.08 * 0.08 + 0.03 * 0.03)}"
+        ixy="0" ixz="0"
+        iyy="${camera_mass / 12.0 * (0.03 * 0.03 + 0.03 * 0.03)}"
+        iyz="0"
+        izz="${camera_mass / 12.0 * (0.03 * 0.03 + 0.08 * 0.08)}"/>
+    </inertial>
+  </link>
+
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_chassis"/>
+    <child link="camera_link"/>
+    <origin xyz="0.19 0 0.07" rpy="0 0 0"/>
+  </joint>
+
+  <link name="camera_optical_frame"/>
+
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera_link"/>
+    <child link="camera_optical_frame"/>
+    <origin xyz="0 0 0" rpy="-1.5707963268 0 -1.5707963268"/>
+  </joint>
+
+  <gazebo reference="camera_link">
+    <sensor type="depth" name="depth_camera">
+      <always_on>true</always_on>
+      <update_rate>15</update_rate>
+      <visualize>true</visualize>
+      <topic>camera</topic>
+      <gz_frame_id>camera_link</gz_frame_id>
+      <camera>
+        <horizontal_fov>1.0471975</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R_FLOAT32</format>
+        </image>
+        <clip>
+          <near>0.05</near>
+          <far>5.0</far>
+        </clip>
+      </camera>
+    </sensor>
+  </gazebo>
+
+  <!-- ============ 机械臂 UR5e ============ -->
+  <!-- 关节名不加前缀（tf_prefix=""），这样阶段 1 的节点与 MoveIt 配置完全不用改。
+       父 link 指向 base_chassis，宏会生成 base_chassis -> base_link 的固定关节。 -->
+  <xacro:ur_robot
+    name="ur5e"
+    tf_prefix=""
+    parent="base_chassis"
+    joint_limits_parameters_file="$(find ur_description)/config/ur5e/joint_limits.yaml"
+    kinematics_parameters_file="$(find ur_description)/config/ur5e/default_kinematics.yaml"
+    physical_parameters_file="$(find ur_description)/config/ur5e/physical_parameters.yaml"
+    visual_parameters_file="$(find ur_description)/config/ur5e/visual_parameters.yaml"
+    ur_type="ur5e"
+    sim_ignition="true"
+    generate_ros2_control_tag="true">
+    <origin xyz="${arm_mount_x} ${arm_mount_y} ${arm_mount_z}" rpy="0 0 0"/>
+  </xacro:ur_robot>
+
+  <!-- ============ 底盘 ros2_control 硬件接口 ============ -->
+  <!-- 与 UR 自己的 ros2_control 块并存：两个硬件组件挂在同一个 controller_manager 下。 -->
+  <ros2_control name="GazeboSimSystem" type="system">
+    <hardware>
+      <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+    </hardware>
+    <joint name="left_wheel_joint">
+      <command_interface name="velocity">
+        <param name="min">-10.0</param>
+        <param name="max">10.0</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="right_wheel_joint">
+      <command_interface name="velocity">
+        <param name="min">-10.0</param>
+        <param name="max">10.0</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="front_caster_joint">
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="rear_caster_joint">
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+  </ros2_control>
+
+  <!-- ============ Gazebo 插件：gz_ros2_control ============ -->
+  <gazebo>
+    <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+      <parameters>$(find mobile_manipulator_description)/config/base_controllers.yaml</parameters>
+      <robot_param>robot_description</robot_param>
+      <robot_param_node>robot_state_publisher</robot_param_node>
+    </plugin>
+  </gazebo>
+
+  <gazebo reference="base_chassis">
+    <material>Gazebo/Grey</material>
+  </gazebo>
+
+</robot>

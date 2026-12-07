@@ -1,8 +1,12 @@
-# 差速底盘控制器配置（阶段 2 第 1 小步：只有底盘，没有机械臂/相机）
+# 整机控制器配置（阶段 2 第 3 小步：底盘 + UR5e 机械臂 + 深度相机）
 #
 # 速度指令走 diff_drive_controller 的 ~/cmd_vel_unstamped 话题，
 # 实际完整名是 /diff_drive_controller/cmd_vel_unstamped。
 # 里程计用关节位置反馈（position_feedback: true），发布 odom -> base_footprint。
+#
+# 臂的控制器名保持 joint_trajectory_controller —— 与阶段 1 完全一致，
+# 阶段 1 的三个节点（fixed_arm_trajectory_client / moveit_plan_execute_client /
+# pose_goal_client）不需要改任何参数就能继续用。
 
 controller_manager:
   ros__parameters:
@@ -14,6 +18,10 @@ controller_manager:
 
     diff_drive_controller:
       type: diff_drive_controller/DiffDriveController
+
+    joint_trajectory_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
 
 diff_drive_controller:
   ros__parameters:
@@ -44,3 +52,33 @@ diff_drive_controller:
 
     pose_covariance_diagonal: [0.001, 0.001, 0.001, 0.001, 0.001, 0.01]
     twist_covariance_diagonal: [0.001, 0.001, 0.001, 0.001, 0.001, 0.01]
+
+# 机械臂关节轨迹控制器
+# 参数照抄阶段 1 的 /opt/ros/humble/share/ur_simulation_gz/config/ur_controllers.yaml，
+# 保证阶段 1 的实测口径（容差 0.2/0.1、goal_time 0.0、stopped_velocity_tolerance 0.2）不变。
+joint_trajectory_controller:
+  ros__parameters:
+    joints:
+      - shoulder_pan_joint
+      - shoulder_lift_joint
+      - elbow_joint
+      - wrist_1_joint
+      - wrist_2_joint
+      - wrist_3_joint
+    command_interfaces:
+      - position
+    state_interfaces:
+      - position
+      - velocity
+    allow_partial_joints_goal: false
+    open_loop_control: false
+    constraints:
+      stopped_velocity_tolerance: 0.2
+      goal_time: 0.0
+      shoulder_pan_joint: {trajectory: 0.2, goal: 0.1}
+      shoulder_lift_joint: {trajectory: 0.2, goal: 0.1}
+      elbow_joint: {trajectory: 0.2, goal: 0.1}
+      wrist_1_joint: {trajectory: 0.2, goal: 0.1}
+      wrist_2_joint: {trajectory: 0.2, goal: 0.1}
+      wrist_3_joint: {trajectory: 0.2, goal: 0.1}
+
