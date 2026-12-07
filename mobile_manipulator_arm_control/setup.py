@@ -4,7 +4,7 @@ package_name = "mobile_manipulator_arm_control"
 
 setup(
     name=package_name,
-    version="0.1.0",
+    version="0.2.0",
     packages=find_packages(exclude=["test"]),
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
@@ -14,12 +14,13 @@ setup(
     zip_safe=True,
     maintainer="bqaihg",
     maintainer_email="bqaihg@example.com",
-    description="固定基座机械臂的关节轨迹 Action 客户端（阶段 1）",
+    description="固定基座机械臂的执行层：JTC 客户端与 MoveIt2 规划执行客户端",
     license="Apache-2.0",
     tests_require=["pytest"],
     entry_points={
         "console_scripts": [
             "fixed_arm_trajectory_client = mobile_manipulator_arm_control.fixed_arm_trajectory_client:main",
+            "moveit_plan_execute_client = mobile_manipulator_arm_control.moveit_plan_execute_client:main",
         ],
     },
 )

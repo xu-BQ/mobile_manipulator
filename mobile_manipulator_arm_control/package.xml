@@ -2,8 +2,8 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>mobile_manipulator_arm_control</name>
-  <version>0.1.0</version>
-  <description>固定基座机械臂的关节轨迹 Action 客户端（阶段 1）</description>
+  <version>0.2.0</version>
+  <description>固定基座机械臂的执行层：JTC 客户端与 MoveIt2 规划执行客户端</description>
   <maintainer email="bqaihg@example.com">bqaihg</maintainer>
   <license>Apache-2.0</license>
 
@@ -13,6 +13,7 @@
   <exec_depend>trajectory_msgs</exec_depend>
   <exec_depend>action_msgs</exec_depend>
   <exec_depend>builtin_interfaces</exec_depend>
+  <exec_depend>moveit_msgs</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
