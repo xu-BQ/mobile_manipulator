@@ -16,17 +16,40 @@ def generate_launch_description():
     xacro_file = os.path.join(desc_share, "urdf", "base.urdf.xacro")
     robot_description = ParameterValue(Command(["xacro ", xacro_file]), value_type=str)
 
+    # 系统自带的 empty.sdf 只加载 Physics / UserCommands / SceneBroadcaster / Contact
+    # 四个系统插件，没有 sensors-system。缺了它，模型里的 <sensor> 不会渲染、不会
+    # 发任何话题，而且全程不报错 —— 所以这里必须用我们自己的世界文件。
+    world_file = os.path.join(desc_share, "worlds", "base_world.sdf")
+    if not os.path.exists(world_file):
+        raise RuntimeError(
+            "world file not found: " + world_file
+            + "\n请从 /usr/share/ignition/ignition-gazebo6/worlds/empty.sdf 拷贝并补上 "
+            "ignition-gazebo-sensors-system 插件"
+        )
+
     gz_sim = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(gz_share, "launch", "gz_sim.launch.py")
         ),
-        launch_arguments={"gz_args": "-r -v 3 empty.sdf"}.items(),
+        launch_arguments={"gz_args": "-r -v 3 " + world_file}.items(),
     )
 
     clock_bridge = Node(
         package="ros_gz_bridge",
         executable="parameter_bridge",
         arguments=["/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock"],
+        output="screen",
+    )
+
+    # 注意：Fortress 的 depth 传感器不发布 camera_info（ign topic -i 显示 0 个发布者），
+    # 所以这里不桥它。需要内参时按 horizontal_fov 与分辨率自算：fx = 320 / tan(30°)。
+    camera_bridge = Node(
+        package="ros_gz_bridge",
+        executable="parameter_bridge",
+        arguments=[
+            "/camera@sensor_msgs/msg/Image[gz.msgs.Image",
+            "/camera/points@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked",
+        ],
         output="screen",
     )
 
@@ -71,6 +94,7 @@ def generate_launch_description():
     return LaunchDescription([
         gz_sim,
         clock_bridge,
+        camera_bridge,
         robot_state_publisher,
         # Gazebo 的 create 服务要等世界加载完才就绪，这里按经验给 2 s 余量
         TimerAction(period=2.0, actions=[spawn_entity]),
