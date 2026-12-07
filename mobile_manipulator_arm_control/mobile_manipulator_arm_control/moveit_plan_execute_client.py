@@ -96,7 +96,7 @@ class MoveitPlanExecuteClient(Node):
         self.declare_parameter("max_velocity_scaling_factor", 0.2)
         self.declare_parameter("max_acceleration_scaling_factor", 0.2)
         self.declare_parameter("allowed_planning_time", 5.0)
-        self.declare_parameter("num_planning_attempts", 5)
+        self.declare_parameter("num_planning_attempts", 1)
         self.declare_parameter("plan_only", False)
         self.declare_parameter("joint_states_timeout_sec", 10.0)
         self.declare_parameter("server_timeout_sec", 10.0)
