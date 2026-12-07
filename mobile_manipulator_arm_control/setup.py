@@ -14,13 +14,14 @@ setup(
     zip_safe=True,
     maintainer="bqaihg",
     maintainer_email="bqaihg@example.com",
-    description="固定基座机械臂的执行层：JTC 客户端与 MoveIt2 规划执行客户端",
+    description="固定基座机械臂的执行层：JTC 客户端、MoveIt2 规划执行与位姿目标客户端",
     license="Apache-2.0",
     tests_require=["pytest"],
     entry_points={
         "console_scripts": [
             "fixed_arm_trajectory_client = mobile_manipulator_arm_control.fixed_arm_trajectory_client:main",
             "moveit_plan_execute_client = mobile_manipulator_arm_control.moveit_plan_execute_client:main",
+            "pose_goal_client = mobile_manipulator_arm_control.pose_goal_client:main",
         ],
     },
 )

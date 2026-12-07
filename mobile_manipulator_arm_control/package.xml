@@ -3,7 +3,7 @@
 <package format="3">
   <name>mobile_manipulator_arm_control</name>
   <version>0.2.0</version>
-  <description>固定基座机械臂的执行层：JTC 客户端与 MoveIt2 规划执行客户端</description>
+  <description>固定基座机械臂的执行层：JTC 客户端、MoveIt2 规划执行与位姿目标客户端</description>
   <maintainer email="bqaihg@example.com">bqaihg</maintainer>
   <license>Apache-2.0</license>
 
@@ -14,6 +14,9 @@
   <exec_depend>action_msgs</exec_depend>
   <exec_depend>builtin_interfaces</exec_depend>
   <exec_depend>moveit_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>shape_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
