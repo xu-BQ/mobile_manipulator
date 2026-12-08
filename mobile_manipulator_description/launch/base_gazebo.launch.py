@@ -116,6 +116,17 @@ def generate_launch_description():
         output="screen",
     )
 
+    # 夹爪两指：单独一条控制器，晚 1 s 起，避免和臂的 spawner 抢 controller_manager
+    spawn_gripper = Node(
+        package="controller_manager",
+        executable="spawner",
+        arguments=[
+            "gripper_controller",
+            "--controller-manager", "/controller_manager",
+        ],
+        output="screen",
+    )
+
     # 房间与障碍物：作为独立静态模型生成，世界文件本身不动（保持单变量）
     room_file = os.path.join(desc_share, "worlds", "test_room.sdf")
     spawn_room = Node(
@@ -141,4 +152,5 @@ def generate_launch_description():
         TimerAction(period=4.0, actions=[spawn_jsb]),
         TimerAction(period=5.0, actions=[spawn_diff_drive]),
         TimerAction(period=6.0, actions=[spawn_jtc]),
+        TimerAction(period=7.0, actions=[spawn_gripper]),
     ])

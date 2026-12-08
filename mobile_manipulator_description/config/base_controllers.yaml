@@ -22,6 +22,12 @@ controller_manager:
     joint_trajectory_controller:
       type: joint_trajectory_controller/JointTrajectoryController
 
+    # 夹爪两指：与臂分开的一条 JTC。为什么要分开而不是塞进臂那条：
+    # 臂的 goal 容差是 0.1 rad，夹爪需要的是毫米级位置，容差口径完全不同；
+    # 而且夹爪经常要在臂运动的同时开合，两条控制器互不阻塞。
+    gripper_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
 
 diff_drive_controller:
   ros__parameters:
@@ -82,3 +88,23 @@ joint_trajectory_controller:
       wrist_2_joint: {trajectory: 0.2, goal: 0.1}
       wrist_3_joint: {trajectory: 0.2, goal: 0.1}
 
+# 夹爪控制器（两指 prismatic，位置控制）
+# 关键取舍：goal 容差给 0.005 m，而不是 1e-4。真夹住箱子时，手指会被箱体挡住、
+# 到不了指令位置（这是物理上正确的结果），容差太小会让 action 一直报 aborted，
+# 反而看不出"到底是夹住了还是没动"。0.005 能让"夹住"和"没动"区分开。
+gripper_controller:
+  ros__parameters:
+    joints:
+      - finger_left_joint
+      - finger_right_joint
+    command_interfaces:
+      - position
+    state_interfaces:
+      - position
+    allow_partial_joints_goal: false
+    open_loop_control: false
+    constraints:
+      stopped_velocity_tolerance: 0.05
+      goal_time: 0.5
+      finger_left_joint: {trajectory: 0.01, goal: 0.005}
+      finger_right_joint: {trajectory: 0.01, goal: 0.005}

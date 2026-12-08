@@ -303,6 +303,115 @@
     <origin xyz="${arm_mount_x} ${arm_mount_y} ${arm_mount_z}" rpy="0 0 0"/>
   </xacro:ur_robot>
 
+  <!-- ============ 两指夹爪（阶段 5 第 5 小步） ============ -->
+  <!-- 为什么必须做：tool0 在 URDF 里是纯坐标系，没有 collision。
+       实测把 tool0 压到箱心 0.17 时，/check_state_validity 的接触列表里只有
+       base_link_inertia ↔ base_chassis 这一对常量噪声（臂焊在底盘上、本来就相交），
+       **没有 grasp_box** —— 也就是说臂能物理插进箱子而不碰它。
+       碰撞模型里没有"会碰到箱子的东西"，"抓"这件事在物理上就不存在。
+       所以手指必须带 collision：这不是美化，这是让抓取成立的唯一途径。
+
+       几何（tool0 坐标系，z 沿法兰外法线；臂朝下时就是世界 -z）：
+         gripper_base 0.080 × 0.100 × 0.016，占 z 0 ~ 0.016
+         手指         0.050 × 0.012 × 0.075，占 z 0.016 ~ 0.091
+         指内侧面     y = ±0.0305  →  中性间隙 0.061（略大于箱宽 0.06）
+         张开 q=+0.030 → 间隙 0.121；夹紧 q=-0.002 → 间隙 0.057（每侧侵入 1.5 mm）
+       两指 joint 轴镜像（右手轴为 -y），所以"张开/合拢"对两指都用同一个 q，
+       一条轨迹、同一个目标值就够，不需要在控制器里做正负号转换。 -->
+
+  <link name="gripper_base">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.080 0.100 0.016"/>
+      </geometry>
+      <material name="light_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.080 0.100 0.016"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.05"/>
+      <inertia ixx="4.27e-05" ixy="0" ixz="0" iyy="2.77e-05" iyz="0" izz="6.83e-05"/>
+    </inertial>
+  </link>
+
+  <joint name="gripper_base_joint" type="fixed">
+    <parent link="tool0"/>
+    <child link="gripper_base"/>
+    <!-- 板厚 0.016，link 帧放在板中心，所以偏移半个厚度 -->
+    <origin xyz="0 0 0.008" rpy="0 0 0"/>
+  </joint>
+
+  <link name="finger_left_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.050 0.012 0.075"/>
+      </geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.050 0.012 0.075"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.02"/>
+      <inertia ixx="9.60e-06" ixy="0" ixz="0" iyy="1.35e-05" iyz="0" izz="4.40e-06"/>
+    </inertial>
+  </link>
+
+  <joint name="finger_left_joint" type="prismatic">
+    <parent link="gripper_base"/>
+    <child link="finger_left_link"/>
+    <!-- y=+0.0365、板厚 0.012 → 内侧 y=+0.0305。
+         z：底板底面在 base 帧 0.008，指片顶面必须低于它 —— 取 0.0485，
+         指片占 base 帧 0.011 ~ 0.086，与底板留 3 mm 净空。
+         上一版是 0.0455，指片顶面正好压在 0.008 上（零间隙），实测左指
+         卡在 upper 限位回不来，怀疑就是零间隙接触把滑轨锁死。 -->
+    <origin xyz="0 0.0365 0.0485" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-0.004" upper="0.030" effort="30.0" velocity="0.05"/>
+  </joint>
+
+  <link name="finger_right_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.050 0.012 0.075"/>
+      </geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.050 0.012 0.075"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.02"/>
+      <inertia ixx="9.60e-06" ixy="0" ixz="0" iyy="1.35e-05" iyz="0" izz="4.40e-06"/>
+    </inertial>
+  </link>
+
+  <joint name="finger_right_joint" type="prismatic">
+    <parent link="gripper_base"/>
+    <child link="finger_right_link"/>
+    <origin xyz="0 -0.0365 0.0485" rpy="0 0 0"/>
+    <!-- 轴取 -y：q 为正时右手也向外，两指对称张开 -->
+    <axis xyz="0 -1 0"/>
+    <limit lower="-0.004" upper="0.030" effort="30.0" velocity="0.05"/>
+  </joint>
+
+
   <!-- ============ 底盘 ros2_control 硬件接口 ============ -->
   <!-- 与 UR 自己的 ros2_control 块并存：两个硬件组件挂在同一个 controller_manager 下。 -->
   <ros2_control name="GazeboSimSystem" type="system">
@@ -333,6 +442,31 @@
       <state_interface name="position"/>
       <state_interface name="velocity"/>
     </joint>
+    <!-- 夹爪两指：prismatic + 位置控制。挂在同一个 GazeboSimSystem 组件上，
+         不需要新的硬件插件；区别只是它们由另一个控制器 gripper_controller 接管。 -->
+    <joint name="finger_left_joint">
+      <command_interface name="position">
+        <param name="min">-0.004</param>
+        <param name="max">0.030</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <!-- JTC 的 stopped_velocity_tolerance 需要速度；上一版只给了 position，
+           日志里 "States tolerance failed for joint 0" 可能与此有关 -->
+      <state_interface name="velocity"/>
+      <!-- effort：把关节实际受到的力读出来，用来判断"夹住了没有"到底有多少牛 -->
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="finger_right_joint">
+      <command_interface name="position">
+        <param name="min">-0.004</param>
+        <param name="max">0.030</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <!-- JTC 的 stopped_velocity_tolerance 需要速度；上一版只给了 position，
+           日志里 "States tolerance failed for joint 0" 可能与此有关 -->
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
   </ros2_control>
 
   <!-- ============ Gazebo 插件：gz_ros2_control ============ -->
@@ -341,7 +475,38 @@
       <parameters>$(find mobile_manipulator_description)/config/base_controllers.yaml</parameters>
       <robot_param>robot_description</robot_param>
       <robot_param_node>robot_state_publisher</robot_param_node>
+      <!-- 位置指令接口在 gz_ros2_control 里不是"直接给位置"，而是先换成速度：
+             joint_velocity = position_proportional_gain * 位置误差 * 控制周期
+           默认 0.1，意味着夹爪被箱面顶住时只有 0.1*1.5mm*100Hz = 15 mm/s 的推进意愿，
+           实测箱子 0.15 kg、两边 mu=1.0 也夹不住（提起 10 cm 箱子原地落下）。
+           文档给的稳定上界是 1.0，取满：同样的 1.5 mm 误差 → 150 mm/s 推进意愿，
+           顶住时接触力随约束冲量放大，才够把 0.15 kg 提起来。
+           注意这参数是**全局**的（臂的 6 个关节也用位置接口），所以臂的跟踪也会变紧，
+           1.0 仍在文档的稳定区内。 -->
+      <position_proportional_gain>1.0</position_proportional_gain>
     </plugin>
+  </gazebo>
+
+  <!-- 手指的摩擦：箱子的 mu 也是 1.0，两边都硬才夹得住。
+       minDepth 放大一点点，避免深度抖动导致接触力抖 -->
+  <gazebo reference="finger_left_link">
+    <mu1>1.0</mu1>
+    <mu2>1.0</mu2>
+    <minDepth>0.0005</minDepth>
+    <maxVel>0.01</maxVel>
+    <material>Gazebo/DarkGrey</material>
+  </gazebo>
+
+  <gazebo reference="finger_right_link">
+    <mu1>1.0</mu1>
+    <mu2>1.0</mu2>
+    <minDepth>0.0005</minDepth>
+    <maxVel>0.01</maxVel>
+    <material>Gazebo/DarkGrey</material>
+  </gazebo>
+
+  <gazebo reference="gripper_base">
+    <material>Gazebo/Grey</material>
   </gazebo>
 
   <gazebo reference="base_chassis">

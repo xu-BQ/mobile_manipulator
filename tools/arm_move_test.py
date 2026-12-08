@@ -30,7 +30,7 @@ import time
 import rclpy
 from builtin_interfaces.msg import Duration as MsgDuration
 from geometry_msgs.msg import Pose, PoseStamped
-from moveit_msgs.action import MoveGroup
+from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from moveit_msgs.msg import (BoundingVolume, Constraints, JointConstraint,
                             MotionPlanRequest, OrientationConstraint,
                             PlanningOptions, PositionConstraint, RobotState)
@@ -101,6 +101,10 @@ def pick_nested(obj, suffix="IKRequest"):
             return k
     raise SystemExit("%s 里找不到嵌的 IK 请求字段；可用字段：%s"
                      % (type(obj).__name__, dump(obj)))
+
+
+# 全量关节快照（含轮子/手指），诊断时拿它拼非 diff 的 RobotState
+_FULL = {"names": [], "pos": []}
 
 
 def load_srv(type_str):
@@ -205,7 +209,10 @@ def solve_ik(node, args, pos, quat, state):
     if sol_ign is not None:
         print("【诊断】%d 个种子都拿不到无碰撞解，但忽略碰撞后 error_code=1" % tries)
         print("        → 这个位姿**够得到**，是规划场景里的物体把它占住了")
-        print("        → 若本意就是进到物体里（比如抓取），加 --ik-ignore-collision")
+        print("        忽略碰撞的解：--joints \"%s\""
+              % ",".join("%.4f" % v for v in sol_ign))
+        print("        下面直接查它撞了谁（不用你复制任何数字）：")
+        diag_contacts(node, sol_ign)
     else:
         print("【失败】换了 %d 个种子都没拿到无碰撞解；忽略碰撞也失败（code=%s）"
               % (tries, code_ign))
@@ -214,9 +221,75 @@ def solve_ik(node, args, pos, quat, state):
 
 
 
-def cart_descend(node, args, tool_pose):
-    """沿 -z 直线下降：抓取必须有直的接近段，OMPL 的随机轨迹给不了这个。
-    只调用 /compute_cartesian_path 并报告可行比例，不执行。"""
+def diag_contacts(node, vals, wait=6.0):
+    """把"忽略碰撞的解"直接喂给 /check_state_validity，让 MoveIt 报撞了谁。
+
+    为什么写在工具里而不是让用户复制：上一步把人肉复制的关节值抄错了一次，
+    这种环节不该由人做。这里全程自动，且**套不了 ACM**——所以永远会看到
+    base_link_inertia↔base_chassis 这类焊接面，只看"除已知噪声外多出来的那一对"。
+    """
+    if not _FULL["names"] or len(_FULL["pos"]) != len(_FULL["names"]):
+        print("        （拿不到全量 /joint_states，跳过接触检查）")
+        return
+    try:
+        cls = load_srv("moveit_msgs/srv/GetStateValidity")
+    except Exception as exc:
+        print("        （GetStateValidity 载入失败：%s）" % exc)
+        return
+    cli = None
+    for name in ("/check_state_validity", "/move_group/check_state_validity"):
+        cand = node.create_client(cls, name)
+        if cand.wait_for_service(timeout_sec=wait):
+            cli = cand
+            break
+    if cli is None:
+        print("        （/check_state_validity 不可用，跳过接触检查）")
+        return
+
+    d = dict(zip(_FULL["names"], _FULL["pos"]))
+    for j, v in zip(ARM_JOINTS, vals):
+        d[j] = float(v)
+    names = list(d.keys())
+    pos = [d[n] for n in names]
+
+    req = cls.Request()
+    req.robot_state.joint_state.name = list(names)
+    req.robot_state.joint_state.position = list(pos)
+    req.robot_state.is_diff = False
+    fut = cli.call_async(req)
+    rclpy.spin_until_future_complete(node, fut, timeout_sec=15.0)
+    res = fut.result()
+    if res is None:
+        print("        （接触检查无返回）")
+        return
+
+    noise = {("base_link_inertia", "base_chassis"), ("base_chassis", "base_link_inertia"),
+             ("flange", "gripper_base"), ("gripper_base", "flange"),
+             ("wrist_3_link", "gripper_base"), ("gripper_base", "wrist_3_link")}
+    hit = []
+    for c in (getattr(res, "contacts", []) or []):
+        a, b = str(getattr(c, "contact_body_1", "?")), str(getattr(c, "contact_body_2", "?"))
+        if (a, b) in noise:
+            continue
+        hit.append((a, b, c.position.x, c.position.y, c.position.z))
+    print("        该解的 raw 接触 %d 处；除去焊接面上的已知噪声，多出 %d 处"
+          % (len(getattr(res, "contacts", []) or []), len(hit)))
+    for a, b, x, y, z in hit:
+        print("          %-22s ↔ %-18s 位置 (%.3f, %.3f, %.3f)" % (a, b, x, y, z))
+    if hit:
+        print("        → 上面这一对就是 IK 六种子全 -31 的真凶")
+    else:
+        print("        → 没有额外接触，那问题不在几何，而在 SRDF/ACM 之外的别处")
+
+
+def cart_move(node, args, tool_pose, dz, label="下降", dx=0.0, dy=0.0):
+    """沿世界 z 走一段直线（dz>0 上抬、dz<0 下降），算完不执行。
+
+    为什么抓取/搬运必须用直线而不是 OMPL：OMPL 给你一条随机绕行的轨迹，
+    末端会在垂直方向上晃，夹住箱子的那一瞬间就被带偏了；直线段才能保证
+    指尖是"贴着箱面垂直下去 / 垂直提起来"。
+
+    返回 (fraction, 点数, RobotTrajectory 或 None)。执行交给 exec_traj。"""
     svc_name, svc_type = wait_service(node, "/compute_cartesian_path", ["Cartesian"])
     if svc_name is None:
         print("【失败】图里没有 /compute_cartesian_path")
@@ -233,8 +306,8 @@ def cart_descend(node, args, tool_pose):
         rs.is_diff = False          # 空 + is_diff=False = 用当前状态
         setattr(req, "start_state", rs)
     wp = Pose()
-    wp.position.x, wp.position.y = tool_pose[0], tool_pose[1]
-    wp.position.z = tool_pose[2] - args.cart_drop
+    wp.position.x, wp.position.y = tool_pose[0] + dx, tool_pose[1] + dy
+    wp.position.z = tool_pose[2] + dz
     wp.orientation.x, wp.orientation.y = tool_pose[3], tool_pose[4]
     wp.orientation.z, wp.orientation.w = tool_pose[5], tool_pose[6]
     setf(req, "waypoints", [wp])
@@ -259,13 +332,49 @@ def cart_descend(node, args, tool_pose):
     if sol is not None and hasattr(sol, "joint_trajectory"):
         pts = len(sol.joint_trajectory.points)
     code = ec.val if ec is not None else None
-    print("\n直线下降 %.3f m（步长 %.3f m，避碰开）：fraction=%.3f，%d 点，error_code=%s"
-          % (args.cart_drop, args.cart_step, frac if frac is not None else -1.0,
-             pts, code))
+    print("\n直线%s dz=%+.3f dx=%+.3f dy=%+.3f m（步长 %.3f m，避碰开）："
+          "fraction=%.3f，%d 点，error_code=%s"
+          % (label, dz, dx, dy, args.cart_step,
+             frac if frac is not None else -1.0, pts, code))
     print("  目标终点 t=(%.4f, %.4f, %.4f)" % (wp.position.x, wp.position.y, wp.position.z))
     if frac is not None and frac < 0.999:
         print("  fraction<1 说明有段走不通（多半是碰撞或超限位），抓取前必须先解决")
-    return frac, pts
+    traj = getf(res, "solution")
+    return frac, pts, traj
+
+
+def exec_traj(node, traj, label, timeout=60.0):
+    """把一条 RobotTrajectory 交给 move_group 的 /execute_trajectory 执行。
+
+    为什么用这个动作而不是自己拼 FollowJointTrajectory：
+    MoveIt 会替你做控制器分发、时间参数化、路径容差，并且把执行结果按
+    MoveItErrorCodes 回给我们 —— 用它，直线段和 OMPL 段就是同一条执行链。
+    """
+    if traj is None:
+        print("【失败】%s 没有可执行轨迹" % label)
+        return False
+    cli = ActionClient(node, ExecuteTrajectory, "/execute_trajectory")
+    if not cli.wait_for_server(timeout_sec=10.0):
+        print("【失败】图里没有 /execute_trajectory")
+        return False
+    goal = ExecuteTrajectory.Goal()
+    goal.trajectory = traj
+    send = cli.send_goal_async(goal)
+    rclpy.spin_until_future_complete(node, send, timeout_sec=10.0)
+    gh = send.result()
+    if gh is None or not gh.accepted:
+        print("【失败】%s 轨迹被拒绝（目标状态或控制器不可用）" % label)
+        return False
+    resf = gh.get_result_async()
+    rclpy.spin_until_future_complete(node, resf, timeout_sec=timeout)
+    res = resf.result()
+    if res is None:
+        print("【失败】%s 执行无返回（超时 %.0f s）" % (label, timeout))
+        return False
+    code = getf(res.result, "error_code")
+    code = code.val if hasattr(code, "val") else code
+    print("%s执行：error_code=%s" % (label, code))
+    return code == 1
 
 
 def fk_check(node, args, vals):
@@ -371,7 +480,18 @@ def main():
     ap.add_argument("--plan-only", action="store_true", help="只规划，不执行")
     ap.add_argument("--frames", action="store_true", help="只打印 TF 里的 frame 后退出")
     ap.add_argument("--cart-drop", type=float, default=0.0,
-                    help="到位后再算一条向下的直线路径（米），只报告可行比例，不执行")
+                    help="到位后再算一条向下的直线路径（米）；加 --cart-exec 才会执行")
+    ap.add_argument("--cart-to", type=float, default=None,
+                    help="直线段终点的世界 z（绝对，米）。比 --cart-drop 的相对量稳，"
+                         "执行误差不会累加到下一段")
+    ap.add_argument("--cart-dx", type=float, default=0.0, help="直线段的 x 位移（米）")
+    ap.add_argument("--cart-dy", type=float, default=0.0, help="直线段的 y 位移（米）")
+    ap.add_argument("--cart-lift", type=float, default=0.0,
+                    help="沿 +z 上抬（米），配合 --cart-only 用")
+    ap.add_argument("--cart-exec", action="store_true",
+                    help="把算出来的直线段真正执行（走 /execute_trajectory）")
+    ap.add_argument("--cart-only", action="store_true",
+                    help="只做直线搬运：不算 IK、不规划，从当前末端位姿走 --cart-lift/--cart-drop")
     ap.add_argument("--cart-step", type=float, default=0.01, help="直线路径离散步长（米）")
     ap.add_argument("--settle", type=float, default=2.0, help="执行后静置秒数再测位姿")
     ap.add_argument("--tol-goal", type=float, default=0.005, help="到位判定（米）")
@@ -402,6 +522,10 @@ def main():
         if not full["names"]:            # 第一条消息就存全量（含轮子等非臂关节）
             full["names"] = list(msg.name)
             full["pos"] = list(msg.position)
+        else:                            # 之后保持最新，诊断要用当前手指位置
+            cur = dict(zip(msg.name, msg.position))
+            _FULL["names"] = list(msg.name)
+            _FULL["pos"] = [float(cur[n]) for n in msg.name]
 
     node.create_subscription(JointState, "/joint_states", on_js, 10)
     if args.frames:
@@ -459,6 +583,49 @@ def main():
         print("注意：%s 不在 TF 里，末端到位判定改用关节空间代理指标。" % args.link)
     else:
         print("执行前 %s：t=(%.4f, %.4f, %.4f)" % (args.link, *tool_before[:3]))
+
+    # ---- --cart-only：不算 IK、不规划，只从当前末端位姿走一条直线 ----
+    # 用途：抓住之后竖直提起来。提的时候不能让 MoveIt 重新规划，否则末端会晃。
+    if args.cart_only:
+        if args.cart_to is not None:
+            dz = args.cart_to - (tool_before[2] if tool_before is not None else 0.0)
+        else:
+            dz = args.cart_lift if args.cart_lift > 0.0 else -args.cart_drop
+        if abs(dz) < 1e-6 and abs(args.cart_dx) < 1e-6 and abs(args.cart_dy) < 1e-6:
+            print("【失败】--cart-only 需要 --cart-lift / --cart-drop / --cart-dx / --cart-dy")
+            node.destroy_node(); rclpy.shutdown(); sys.exit(2)
+        if tool_before is None:
+            print("【失败】末端 TF 不可用，量不到起点")
+            node.destroy_node(); rclpy.shutdown(); sys.exit(2)
+        label = "平移" if (abs(dz) < 1e-6 and (abs(args.cart_dx) > 1e-6 or abs(args.cart_dy) > 1e-6)) \
+            else ("上升" if dz > 0 else "下降")
+        print("\n直线搬运：起点 %s t=(%.4f, %.4f, %.4f)，%s %.3f m"
+              % (args.link, tool_before[0], tool_before[1], tool_before[2], label, abs(dz)))
+        cart = cart_move(node, args, tool_before, dz, label,
+                         dx=args.cart_dx, dy=args.cart_dy)
+        if cart[0] is None or cart[0] < 0.999:
+            print("【失败】直线只走了 %.3f，拒绝执行半截轨迹"
+                  % (cart[0] if cart[0] is not None else -1.0))
+            node.destroy_node(); rclpy.shutdown(); sys.exit(4)
+        if not args.cart_exec:
+            print("（只算了没走；加 --cart-exec 才会真的动）")
+            node.destroy_node(); rclpy.shutdown(); sys.exit(0)
+        if not exec_traj(node, cart[2], "直线" + label):
+            node.destroy_node(); rclpy.shutdown(); sys.exit(4)
+        t2 = look(args.frame, args.link, wait=8.0)
+        if t2 is None:
+            print("【失败】执行后查不到末端位姿")
+            node.destroy_node(); rclpy.shutdown(); sys.exit(4)
+        d3 = math.dist(t2[:3], tool_before[:3])
+        want3 = math.sqrt(dz * dz + args.cart_dx ** 2 + args.cart_dy ** 2)
+        print("\n执行后 %s：t=(%.4f, %.4f, %.4f)" % (args.link, t2[0], t2[1], t2[2]))
+        got = t2[2] - tool_before[2]
+        print("实际竖直位移 %+.4f m（目标 %+.4f m，差 %.4f m）"
+              % (got, dz, abs(got - dz)))
+        print("实际三维位移 %.4f m（目标 %.4f m）" % (d3, want3))
+        ok = abs(got - dz) <= 0.01 and d3 <= want3 + 0.01
+        print("判定：直线%s %s" % (label, "通过" if ok else "未通过（超过 1 cm）"))
+        node.destroy_node(); rclpy.shutdown(); sys.exit(0 if ok else 4)
 
     # ---- 可选：直接从检测话题取目标位姿（省掉人肉抄数）
     if args.from_topic:
@@ -703,14 +870,22 @@ def main():
         # executed_trajectory 通常是空的，执行细节在控制器侧；不能拿它判执行成败
         print("规划轨迹 %d 点，执行轨迹 %d 点（后者为空是正常的）"
               % (len(planned.points), len(executed.points)))
-        if code != 1 or len(planned.points) == 0:
-            print("【失败】没有可用轨迹，后面的执行与位姿检查无意义。")
+        if code != 1:
+            print("【失败】规划失败（code=%d），后面的执行与位姿检查无意义。" % code)
             node.destroy_node(); rclpy.shutdown(); sys.exit(3)
+        if len(planned.points) == 0:
+            # 目标就等于当前位姿时 move_group 会返回"成功 + 空轨迹"。
+            # 上一轮就是在这里被当成失败直接退出，导致后面的直线下降一步都没跑。
+            print("  规划 0 点 = 臂已经在目标位姿上（不是失败），跳过执行，"
+                  "直接从当前位姿走直线段")
     else:
         print("\n【警告】%.0f s 内没收到 action 结果 —— 服务端的日志里可能已经写着" % args.wait)
         print("        Solution was found and executed 和 SUCCEEDED，只是结果送不回来。")
         print("        下面改用 TF 与关节状态判定，别看 error_code。")
 
+    # 0 点规划时没有轨迹可读，就把"当前状态"当参照，后面的偏差会算成 0°
+    names = list(ARM_JOINTS)
+    last = [state[j] for j in ARM_JOINTS]
     if planned is not None and planned.points:
         # ---- 问题 3：逐关节看规划轨迹首末点转了多少
         names = list(planned.joint_names)
@@ -781,13 +956,32 @@ def main():
     print("底盘漂移：%.4f m（%s 前后平移差）" % (drift, args.base_link))
 
     cart = None
-    if args.cart_drop > 0.0:
+    dz_cart = args.cart_to - tool_after[2] if (args.cart_to is not None and tool_after is not None) \
+        else -args.cart_drop
+    if args.cart_drop > 0.0 or args.cart_to is not None:
         if tool_after is None:
-            print("\n末端 TF 不可用，跳过直线下降计算。")
+            print("\n末端 TF 不可用，跳过直线段计算。")
         elif args.plan_only:
-            print("\n--plan-only 下臂没动过，跳过直线下降计算（它要求实体已在起点）。")
+            print("\n--plan-only 下臂没动过，跳过直线段计算（它要求实体已在起点）。")
         else:
-            cart = cart_descend(node, args, tool_after)
+            cart = cart_move(node, args, tool_after, dz_cart,
+                             "下降" if dz_cart < 0 else "上升")
+
+    # ---- 执行直线下降（--cart-exec）----
+    cart_exec = None
+    if cart is not None and args.cart_exec:
+        if cart[0] is None or cart[0] < 0.999:
+            print("\n【拒绝执行】直线下降只走了 %.3f，半截轨迹不执行"
+                  % (cart[0] if cart[0] is not None else -1.0))
+        else:
+            cart_exec = exec_traj(node, cart[2], "直线下降")
+            if cart_exec:
+                t_desc = look(args.frame, args.link, wait=6.0)
+                if t_desc is not None:
+                    aim = tool_after[2] + dz_cart
+                    print("下降后 %s：t=(%.4f, %.4f, %.4f)（目标 z=%.4f，差 %.4f m）"
+                          % (args.link, t_desc[0], t_desc[1], t_desc[2], aim,
+                             abs(t_desc[2] - aim)))
 
     arrived = arrived_tf if arrived_tf is not None else (jmax < 3.0)
     if args.plan_only:
@@ -798,6 +992,8 @@ def main():
     if args.cart_drop > 0.0 and cart is not None and cart[0] is not None:
         cart_ok = cart[0] >= 0.999          # 只走通一部分 = 没到位，不算通过
     ok = arrived and cart_ok and not args.plan_only and (code is None or code == 1)
+    if args.cart_exec and (args.cart_drop > 0.0 or args.cart_to is not None):
+        ok = ok and bool(cart_exec)
     plan_txt = "未收到结果" if code is None else ("成功" if code == 1 else "失败")
     print("\n判定：规划 %s，执行 %s，到位 %s（%s）"
           % (plan_txt,
