@@ -315,6 +315,10 @@ def main():
                     help="从该话题读 PoseStamped 当目标（如 /perception/target_pose）")
     ap.add_argument("--above", type=float, default=0.17,
                     help="预抓取高度 = 物体中心 + 该值（默认 0.17 对应 0.10 高箱子的顶+0.12）")
+    ap.add_argument("--obj-depth", type=float, default=0.06,
+                    help="物体沿视线方向的厚度（米）。检测只看得见一个面，箱心要往里推一半")
+    ap.add_argument("--cam-link", default="camera_link",
+                    help="判定视线方向用的相机 link")
     ap.add_argument("--wait-topic", type=float, default=5.0,
                     help="等话题消息的秒数")
     ap.add_argument("--ik-tries", type=int, default=6,
@@ -436,6 +440,25 @@ def main():
               % (len(got), max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)))
         m = got[-1]
         bx, by, bz = m.pose.position.x, m.pose.position.y, m.pose.position.z
+
+        # 检测给的是"可见面"中心：尺寸里宽那一维≈0 就说明只看到一个平面。
+        # 箱心要沿视线方向往里推半个厚度，否则抓取点会落在近侧面上。
+        # 实测：箱子实际在 x=0.45，检测给 0.42，差 0.03 正好是 0.06 的一半。
+        if args.obj_depth > 0 and args.cam_link:
+            cam = look(args.frame, args.cam_link, wait=3.0)
+            if cam is None:
+                print("【警告】%s 不在 TF 里，跳过面→心补偿（抓取点会偏在近侧面上）"
+                      % args.cam_link)
+            else:
+                dx, dy = bx - cam[0], by - cam[1]
+                n = math.hypot(dx, dy)
+                if n > 1e-6:
+                    half = args.obj_depth / 2.0
+                    bx += half * dx / n
+                    by += half * dy / n
+                    print("面→心补偿：沿视线方向推 %.4f m（相机 %s 位于 (%.3f, %.3f)）"
+                          % (half, args.cam_link, cam[0], cam[1]))
+
         yaw = 2.0 * math.atan2(m.pose.orientation.z, m.pose.orientation.w)
         pos = [bx, by, bz + args.above]
         rpy = [math.pi, 0.0, yaw]
