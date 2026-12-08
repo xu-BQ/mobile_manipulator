@@ -168,3 +168,16 @@ ros2 launch mobile_manipulator_description base_gazebo.launch.py
 ros2 launch mobile_manipulator_moveit move_group.launch.py
 python3 ~/tools/moveit_probe.py
 ```
+
+## 订正（写于 0017 期间）
+
+本文第 3 节曾把 IK 的原始解做 2π 平移得到「就近解」，并据此对比 241° / 119°。实测
+（第 2 小步）证明这条路不能用：
+
+* 把 `0.2699, 0.5033, -2.0488, -0.0253, -1.5708, -1.8407` 真发下去后，MoveIt FK 与
+  `robot_state_publisher` 的 TF **双双**给出 `tool0 = (0.3789, 0.2570, 0.4000)`、
+  `rpy = (180.00, 0.00, 30.93)°`；而目标位姿是 `(0.450, 0.000, 0.400)`、`rpy = (180,0,0)`。
+  差 0.2666 m / 30.9°。
+* 2π 平移在数学上必然等价，所以更可能是那组数与原始解并非同一分支（抄录或顺序问题，
+  未再深追）。结论：**不要手工重映射 IK 解**，直接用 `avoid_collisions=True` 取解。
+* 同一个位姿还被 MoveIt 判为自碰撞（`base_chassis` ↔ `upper_arm_link`），详见 0017。
