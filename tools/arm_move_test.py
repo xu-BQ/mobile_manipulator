@@ -23,6 +23,7 @@
 import argparse
 import importlib
 import math
+import random
 import sys
 import time
 
@@ -32,7 +33,7 @@ from geometry_msgs.msg import Pose, PoseStamped
 from moveit_msgs.action import MoveGroup
 from moveit_msgs.msg import (BoundingVolume, Constraints, JointConstraint,
                             MotionPlanRequest, OrientationConstraint,
-                            PlanningOptions, PositionConstraint)
+                            PlanningOptions, PositionConstraint, RobotState)
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.time import Time
@@ -125,7 +126,11 @@ def wait_service(node, prefer, contains, timeout=20.0):
 
 
 def solve_ik(node, args, pos, quat, state):
-    """笛卡尔 -> 关节：带避碰的 IK。返回 6 个关节角，失败返回 None。"""
+    """笛卡尔 -> 关节：带避碰的 IK，失败就换种子重试。
+
+    为什么必须重试：KDL 每个请求只返回**一个**解，那个解撞上底盘就报 -31，
+    它不会自己换分支。实测同一个位姿，从 home 出发 -31，从别的构型出发却是 1。
+    所以真正决定成败的是种子。"""
     ik_name, ik_type = wait_service(node, "/compute_ik",
                                     ["GetPositionIK", "ComputeIK"])
     if ik_name is None:
@@ -138,46 +143,143 @@ def solve_ik(node, args, pos, quat, state):
     ps.pose.position.x, ps.pose.position.y, ps.pose.position.z = pos
     ps.pose.orientation.x, ps.pose.orientation.y = quat[0], quat[1]
     ps.pose.orientation.z, ps.pose.orientation.w = quat[2], quat[3]
-    js = JointState()
-    js.name = list(ARM_JOINTS)
-    js.position = [state[j] for j in ARM_JOINTS]
-    req = ik_cls.Request()
-    ikr = getattr(req, pick_nested(req))
-    setf(ikr, "group_name", args.group)
-    setf(ikr, "ik_link_name", args.link)
-    setf(ikr, "pose_stamped", ps)
-    if "avoid_collisions" in fields(ikr):
-        ikr.avoid_collisions = True          # 这里必须开：上一个假解就是穿模的
-    if "robot_state" in fields(ikr):
-        rs = ikr.robot_state
-        rs.joint_state = js
-        rs.is_diff = False
-        ikr.robot_state = rs
-    tft = fields(ikr).get("timeout")
-    if tft in ("float64", "double", "float32"):
-        ikr.timeout = 0.5
-    elif tft is not None:
-        ikr.timeout = MsgDuration(sec=0, nanosec=500000000)
+    base = [state[j] for j in ARM_JOINTS]
     cli = node.create_client(ik_cls, ik_name)
+    tries = max(1, int(args.ik_tries))
+    for k in range(tries):
+        if k == 0:
+            seed = list(base)
+        else:
+            rng = random.Random(k * 7919)          # 固定种子：结果可复现
+            seed = [base[i] + rng.uniform(-0.5, 0.5)
+                    for i in range(len(ARM_JOINTS))]
+        js = JointState()
+        js.name = list(ARM_JOINTS)
+        js.position = list(seed)
+        req = ik_cls.Request()
+        ikr = getattr(req, pick_nested(req))
+        setf(ikr, "group_name", args.group)
+        setf(ikr, "ik_link_name", args.link)
+        setf(ikr, "pose_stamped", ps)
+        if "avoid_collisions" in fields(ikr):
+            ikr.avoid_collisions = True
+        if "robot_state" in fields(ikr):
+            rs = ikr.robot_state
+            rs.joint_state = js
+            rs.is_diff = False
+            ikr.robot_state = rs
+        tft = fields(ikr).get("timeout")
+        if tft in ("float64", "double", "float32"):
+            ikr.timeout = 0.5
+        elif tft is not None:
+            ikr.timeout = MsgDuration(sec=0, nanosec=500000000)
+        fut = cli.call_async(req)
+        rclpy.spin_until_future_complete(node, fut, timeout_sec=20.0)
+        if fut.result() is None:
+            print("  第 %d 次：%s 调用无返回" % (k + 1, ik_name))
+            continue
+        res = fut.result()
+        ec = getf(res, "error_code")
+        code = ec.val if ec is not None else None
+        if code != 1:
+            print("  第 %d 次：error_code=%s，换种子再试" % (k + 1, code))
+            continue
+        sol = res.solution.joint_state
+        d = dict(zip(sol.name, sol.position))
+        miss = [j for j in ARM_JOINTS if j not in d]
+        if miss:
+            print("  第 %d 次：解缺关节 %s" % (k + 1, miss))
+            continue
+        if k > 0:
+            print("  第 %d 次换种子才拿到解" % (k + 1))
+        return [d[j] for j in ARM_JOINTS]
+    print("【失败】换了 %d 个种子都没拿到无碰撞解（该位姿在这个安装高度下可能真到不了）"
+          % tries)
+    return None
+
+
+def cart_descend(node, args, tool_pose):
+    """沿 -z 直线下降：抓取必须有直的接近段，OMPL 的随机轨迹给不了这个。
+    只调用 /compute_cartesian_path 并报告可行比例，不执行。"""
+    svc_name, svc_type = wait_service(node, "/compute_cartesian_path", ["Cartesian"])
+    if svc_name is None:
+        print("【失败】图里没有 /compute_cartesian_path")
+        return None, 0
+    cls = load_srv(svc_type)
+    req = cls.Request()
+    if "header" in fields(req):
+        req.header.frame_id = args.frame
+        req.header.stamp = node.get_clock().now().to_msg()
+    if "group_name" in fields(req):
+        setf(req, "group_name", args.group)
+    if "start_state" in fields(req):
+        rs = getattr(req, "start_state")
+        rs.is_diff = False          # 空 + is_diff=False = 用当前状态
+        setattr(req, "start_state", rs)
+    wp = Pose()
+    wp.position.x, wp.position.y = tool_pose[0], tool_pose[1]
+    wp.position.z = tool_pose[2] - args.cart_drop
+    wp.orientation.x, wp.orientation.y = tool_pose[3], tool_pose[4]
+    wp.orientation.z, wp.orientation.w = tool_pose[5], tool_pose[6]
+    setf(req, "waypoints", [wp])
+    for k, v in (("max_step", args.cart_step), ("jump_threshold", 0.0),
+                 ("avoid_collisions", True),
+                 ("max_velocity_scaling_factor", args.vel),
+                 ("max_acceleration_scaling_factor", args.acc)):
+        if k in fields(req):
+            setf(req, k, v)
+
+    cli = node.create_client(cls, svc_name)
     fut = cli.call_async(req)
-    rclpy.spin_until_future_complete(node, fut, timeout_sec=20.0)
+    rclpy.spin_until_future_complete(node, fut, timeout_sec=40.0)
     if fut.result() is None:
-        print("【失败】%s 调用无返回" % ik_name)
-        return None
+        print("【失败】%s 调用无返回" % svc_name)
+        return None, 0
     res = fut.result()
+    frac = getf(res, "fraction")
     ec = getf(res, "error_code")
+    sol = getf(res, "solution")
+    pts = 0
+    if sol is not None and hasattr(sol, "joint_trajectory"):
+        pts = len(sol.joint_trajectory.points)
     code = ec.val if ec is not None else None
-    if code != 1:
-        print("【失败】IK（避碰）返回 error_code=%s"
-              "（1=成功；-31=找不到无碰撞解；-18=link 名无效；-17=初始状态无效）" % code)
+    print("\n直线下降 %.3f m（步长 %.3f m，避碰开）：fraction=%.3f，%d 点，error_code=%s"
+          % (args.cart_drop, args.cart_step, frac if frac is not None else -1.0,
+             pts, code))
+    print("  目标终点 t=(%.4f, %.4f, %.4f)" % (wp.position.x, wp.position.y, wp.position.z))
+    if frac is not None and frac < 0.999:
+        print("  fraction<1 说明有段走不通（多半是碰撞或超限位），抓取前必须先解决")
+    return frac, pts
+
+
+def fk_check(node, args, vals):
+    """用 /compute_fk 算一组关节对应的 tool0 位置。只用来做自检。"""
+    fk_name, fk_type = wait_service(node, "/compute_fk",
+                                    ["GetPositionFK", "ComputeFK"])
+    if fk_name is None:
         return None
-    sol = res.solution.joint_state
-    d = dict(zip(sol.name, sol.position))
-    miss = [j for j in ARM_JOINTS if j not in d]
-    if miss:
-        print("【失败】IK 解缺关节：%s" % miss)
+    cls = load_srv(fk_type)
+    req = cls.Request()
+    if "header" in fields(req):
+        req.header.frame_id = args.frame
+        req.header.stamp = node.get_clock().now().to_msg()
+    setf(req, "fk_link_names", [args.link])
+    rs = RobotState()
+    rs.joint_state.name = list(ARM_JOINTS)
+    rs.joint_state.position = list(vals)
+    rs.is_diff = False
+    setf(req, "robot_state", rs)
+    cli = node.create_client(cls, fk_name)
+    fut = cli.call_async(req)
+    rclpy.spin_until_future_complete(node, fut, timeout_sec=10.0)
+    res = fut.result()
+    if res is None:
         return None
-    return [d[j] for j in ARM_JOINTS]
+    poses = getf(res, "pose_stamped")
+    if not poses:
+        return None
+    p = poses[0].pose
+    return (p.position.x, p.position.y, p.position.z)
 
 
 def main():
@@ -191,6 +293,8 @@ def main():
     ap.add_argument("--tol-pos", type=float, default=0.01, help="位置约束球半径（米）")
     ap.add_argument("--tol-ang", type=float, default=0.05, help="姿态容差（弧度）")
     ap.add_argument("--plan-time", type=float, default=10.0)
+    ap.add_argument("--wait", type=float, default=180.0,
+                    help="等多久（秒）。仿真比实时慢时执行会拖长，默认给 180")
     ap.add_argument("--vel", type=float, default=0.3, help="速度缩放")
     ap.add_argument("--acc", type=float, default=0.3, help="加速度缩放")
     ap.add_argument("--joints", default="",
@@ -203,10 +307,25 @@ def main():
                     help="不设 planning_scene_diff（默认会设 is_diff=true 的空 diff）")
     ap.add_argument("--pipeline", default="",
                     help="若 MotionPlanRequest 有 pipeline_id 字段，就在这里指定管线名（如 ompl）")
+    ap.add_argument("--no-unwrap", action="store_true",
+                    help="不把 IK 解折到离当前构型最近的等价角（默认折）")
+    ap.add_argument("--no-fk-check", action="store_true",
+                    help="跳过折角前后的 FK 自检")
+    ap.add_argument("--from-topic", default="",
+                    help="从该话题读 PoseStamped 当目标（如 /perception/target_pose）")
+    ap.add_argument("--above", type=float, default=0.17,
+                    help="预抓取高度 = 物体中心 + 该值（默认 0.17 对应 0.10 高箱子的顶+0.12）")
+    ap.add_argument("--wait-topic", type=float, default=5.0,
+                    help="等话题消息的秒数")
+    ap.add_argument("--ik-tries", type=int, default=6,
+                    help="IK 换种子重试次数（KDL 每次只给一个解，撞了就 -31）")
     ap.add_argument("--ik", action="store_true",
                     help="把 --pose 的目标先用带避碰的 IK 解成关节目标再规划（绕开笛卡尔约束采样）")
     ap.add_argument("--plan-only", action="store_true", help="只规划，不执行")
     ap.add_argument("--frames", action="store_true", help="只打印 TF 里的 frame 后退出")
+    ap.add_argument("--cart-drop", type=float, default=0.0,
+                    help="到位后再算一条向下的直线路径（米），只报告可行比例，不执行")
+    ap.add_argument("--cart-step", type=float, default=0.01, help="直线路径离散步长（米）")
     ap.add_argument("--settle", type=float, default=2.0, help="执行后静置秒数再测位姿")
     ap.add_argument("--tol-goal", type=float, default=0.005, help="到位判定（米）")
     args = ap.parse_args()
@@ -294,19 +413,70 @@ def main():
     else:
         print("执行前 %s：t=(%.4f, %.4f, %.4f)" % (args.link, *tool_before[:3]))
 
+    # ---- 可选：直接从检测话题取目标位姿（省掉人肉抄数）
+    if args.from_topic:
+        got = []
+        node.create_subscription(PoseStamped, args.from_topic, got.append, 10)
+        print("\n等 %s 上的 PoseStamped，最多 %.0f s …" % (args.from_topic, args.wait_topic))
+        t0 = time.time()
+        while time.time() - t0 < args.wait_topic and len(got) < 20:
+            rclpy.spin_once(node, timeout_sec=0.1)
+        if not got:
+            print("【失败】%s 上没收到消息。检测节点在跑吗？（ros2 topic hz %s 可验证）"
+                  % (args.from_topic, args.from_topic))
+            node.destroy_node(); rclpy.shutdown(); sys.exit(2)
+        fr = got[-1].header.frame_id
+        if fr and fr != args.frame:
+            print("【警告】检测给的是 %s 系，本工具按 %s 系算（无导航位移时两者重合）"
+                  % (fr, args.frame))
+        xs = [m.pose.position.x for m in got]
+        ys = [m.pose.position.y for m in got]
+        zs = [m.pose.position.z for m in got]
+        print("收到 %d 条，抖动 x=%.4f y=%.4f z=%.4f m"
+              % (len(got), max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)))
+        m = got[-1]
+        bx, by, bz = m.pose.position.x, m.pose.position.y, m.pose.position.z
+        yaw = 2.0 * math.atan2(m.pose.orientation.z, m.pose.orientation.w)
+        pos = [bx, by, bz + args.above]
+        rpy = [math.pi, 0.0, yaw]
+        args.pose = "%.4f,%.4f,%.4f" % tuple(pos)
+        args.rpy = "180,0,%.2f" % math.degrees(yaw)
+        print("检测到箱心：(%.4f, %.4f, %.4f)  yaw=%.1f°"
+              % (bx, by, bz, math.degrees(yaw)))
+        print("由此得到预抓取：(%.4f, %.4f, %.4f)  rpy=%s"
+              % (pos[0], pos[1], pos[2], args.rpy))
+
     # ---- --ik：先把笛卡尔目标解成关节目标
     # 为什么要这一步：OMPL 对笛卡尔目标要在目标附近采样满足区域，6 自由度臂
     # 上很容易采不到（日志就是 "Unable to sample any valid states for goal tree"）。
     # 先 IK 成关节角再规划，等于把"采样"换成"一次解析解"，稳得多。
     if args.ik:
         quat = rpy_to_quat(*rpy)
-        vals = solve_ik(node, args, pos, quat, state)
-        if vals is None:
+        raw_vals = solve_ik(node, args, pos, quat, state)
+        if raw_vals is None:
             node.destroy_node()
             rclpy.shutdown()
             sys.exit(3)
-        print("\nIK（避碰）解：" + ", ".join("%s=%.4f" % (j, v)
-                                          for j, v in zip(ARM_JOINTS, vals)))
+        print("\nIK 原始解（避碰）：" + ", ".join("%s=%.4f" % (j, v)
+                                              for j, v in zip(ARM_JOINTS, raw_vals)))
+        vals = list(raw_vals)
+        if not args.no_unwrap:
+            # 每个关节单独平移 2π，位姿严格不变，但行程从"绕一大圈"变成"就近过去"。
+            # KDL 只保证位姿对，不管离当前构型多远；不折角的话规划器要绕 195°/255°，
+            # 实测 10 s 内搜不出轨迹（error_code=-6 TIMED_OUT）。
+            vals = [v + 2 * math.pi * round((state[j] - v) / (2 * math.pi))
+                    for j, v in zip(ARM_JOINTS, vals)]
+            print("折到就近等价角：" + ", ".join("%s=%.4f" % (j, v)
+                                             for j, v in zip(ARM_JOINTS, vals)))
+            if not args.no_fk_check:
+                pa = fk_check(node, args, raw_vals)
+                pb = fk_check(node, args, vals)
+                if pa and pb:
+                    print("FK 自检：原始 (%.4f, %.4f, %.4f) / 折后 (%.4f, %.4f, %.4f)，"
+                          "相距 %.4f m" % (pa[0], pa[1], pa[2], pb[0], pb[1], pb[2],
+                                           math.dist(pa, pb)))
+                    if math.dist(pa, pb) > 0.001:
+                        print("【警告】折角后末端位置变了，说明这不是纯 2π 平移，别继续")
         args.joints = ",".join("%.6f" % v for v in vals)
 
     # ---- 组目标约束
@@ -419,49 +589,81 @@ def main():
         print("【失败】目标被 move_group 拒绝")
         node.destroy_node(); rclpy.shutdown(); sys.exit(2)
 
+    print("目标已发送（最多等 %.0f s；每 5 s 报一次进度和距目标距离）" % args.wait)
     res_fut = gh.get_result_async()
-    while rclpy.ok() and not res_fut.done():
+    last_note = 0.0
+    arrived_n = 0
+    while time.time() - t_start < args.wait:
         rclpy.spin_once(node, timeout_sec=0.2)
-        if time.time() - t_start > 90.0:
-            print("【失败】等待结果超过 90 s")
-            node.destroy_node(); rclpy.shutdown(); sys.exit(2)
-        rclpy.spin_once(node, timeout_sec=0.1)
-    result = res_fut.result().result
+        if res_fut.done():
+            break
+        el = time.time() - t_start
+        if el - last_note >= 5.0:
+            last_note = el
+            cur = look(args.frame, args.link, wait=0.5)
+            if cur is None:
+                print("  …%.0f s：TF 里还拿不到 %s，继续等" % (el, args.link))
+                continue
+            d = math.dist(cur[:3], pos)
+            print("  …%.0f s：%s 距目标 %.4f m" % (el, args.link, d))
+            if d <= max(args.tol_goal, 0.005):
+                arrived_n += 1
+            else:
+                arrived_n = 0
+            if arrived_n >= 2:
+                print("  按状态判定：已到位，不等 action 结果了")
+                break
+
+    if not res_fut.done():
+        print("\n【没等到 action 结果】%.0f s 内它没返回。" % args.wait)
+        print("  仿真比实时慢时这是正常的（执行会被拖长），可加大 --wait")
+        print("  若臂一直不动：物体卡住 / move_group 崩了 / 控制器 abort，查 tail -20 /tmp/moveit.log")
+    # 实测坑：move_group 会把结果算出来、执行完，然后
+    #   [ERROR] move_action_capability: Failed to send result: rclcpp_action: Failed to send result
+    # 结果送不回来（RobotTrajectory 太大，走 DDS 失败），客户端就永远等。
+    # 所以不能把"收到 action 结果"当唯一判据 —— 改用 TF/关节状态判定。
     wall = time.time() - t_start
+    code = None
+    planned = None
+    executed = None
+    if res_fut.done():
+        result = res_fut.result().result
+        code = result.error_code.val
+        planned = result.planned_trajectory.joint_trajectory
+        executed = result.executed_trajectory.joint_trajectory
+        print("\n规划 error_code=%d（1=成功；-1=规划失败；-10=起始碰撞；-12=目标碰撞；"
+              "-16=目标约束非法；-31=IK 无解）" % code)
+        print("规划时长 %.2f s（墙上时间 %.2f s）" % (result.planning_time, wall))
+        # executed_trajectory 通常是空的，执行细节在控制器侧；不能拿它判执行成败
+        print("规划轨迹 %d 点，执行轨迹 %d 点（后者为空是正常的）"
+              % (len(planned.points), len(executed.points)))
+        if code != 1 or len(planned.points) == 0:
+            print("【失败】没有可用轨迹，后面的执行与位姿检查无意义。")
+            node.destroy_node(); rclpy.shutdown(); sys.exit(3)
+    else:
+        print("\n【警告】%.0f s 内没收到 action 结果 —— 服务端的日志里可能已经写着" % args.wait)
+        print("        Solution was found and executed 和 SUCCEEDED，只是结果送不回来。")
+        print("        下面改用 TF 与关节状态判定，别看 error_code。")
 
-    code = result.error_code.val
-    planned = result.planned_trajectory.joint_trajectory
-    executed = result.executed_trajectory.joint_trajectory
-    print("\n规划 error_code=%d（1=成功；-1=规划失败；-10=起始碰撞；-12=目标碰撞；"
-          "-16=目标约束非法；-31=IK 无解）" % code)
-    print("规划时长 %.2f s（墙上时间 %.2f s）" % (result.planning_time, wall))
-    # 注意：MoveGroup 结果里的 executed_trajectory 通常是空的，执行细节在控制器侧
-    # （/joint_trajectory_controller 的日志里 "successfully finished"）。
-    # 所以它不能当"执行成功"的判据 —— 实测空轨迹 + 控制器 SUCCEEDED 同时出现。
-    print("规划轨迹 %d 点，执行轨迹 %d 点（后者为空是正常的）"
-          % (len(planned.points), len(executed.points)))
+    if planned is not None and planned.points:
+        # ---- 问题 3：逐关节看规划轨迹首末点转了多少
+        names = list(planned.joint_names)
+        first = list(planned.points[0].positions)
+        last = list(planned.points[-1].positions)
+        print("\n规划轨迹逐关节（起点 -> 终点，箭头前为 raw 差，括号内为归一化差）：")
+        for i, jn in enumerate(names):
+            raw = math.degrees(last[i] - first[i])
+            print("  %-22s %.3f -> %.3f   %+7.1f°  (%+7.1f°)"
+                  % (jn, first[i], last[i], raw, wrap_deg(raw)))
 
-    if code != 1 or len(planned.points) == 0:
-        print("【失败】没有可用轨迹，后面的执行与位姿检查无意义。")
-        node.destroy_node(); rclpy.shutdown(); sys.exit(3)
-
-    # ---- 问题 3：逐关节看规划轨迹首末点转了多少
-    names = list(planned.joint_names)
-    first = list(planned.points[0].positions)
-    last = list(planned.points[-1].positions)
-    print("\n规划轨迹逐关节（起点 -> 终点，箭头前为 raw 差，括号内为归一化差）：")
-    for i, jn in enumerate(names):
-        raw = math.degrees(last[i] - first[i])
-        print("  %-22s %.3f -> %.3f   %+7.1f°  (%+7.1f°)" % (jn, first[i], last[i], raw, wrap_deg(raw)))
-
-    # 与"执行前实际关节"对比，才能看出是不是从当前构型出发
-    print("\n相对执行前实际构型的变化：")
-    for jn in ARM_JOINTS:
-        if jn in names:
-            i = names.index(jn)
-            raw = math.degrees(last[i] - state[jn])
-            print("  %-22s 实际 %.3f -> 目标 %.3f   %+7.1f°  (%+7.1f°)"
-                  % (jn, state[jn], last[i], raw, wrap_deg(raw)))
+        # 与"执行前实际关节"对比，才能看出是不是从当前构型出发
+        print("\n相对执行前实际构型的变化：")
+        for jn in ARM_JOINTS:
+            if jn in names:
+                i = names.index(jn)
+                raw = math.degrees(last[i] - state[jn])
+                print("  %-22s 实际 %.3f -> 目标 %.3f   %+7.1f°  (%+7.1f°)"
+                      % (jn, state[jn], last[i], raw, wrap_deg(raw)))
 
     if args.plan_only:
         print("\n【plan_only】未执行，结束。")
@@ -512,18 +714,30 @@ def main():
     drift = math.dist(base_after[:3], base_before[:3]) if base_after is not None else float("nan")
     print("底盘漂移：%.4f m（%s 前后平移差）" % (drift, args.base_link))
 
+    cart = None
+    if args.cart_drop > 0.0:
+        if tool_after is None:
+            print("\n末端 TF 不可用，跳过直线下降计算。")
+        elif args.plan_only:
+            print("\n--plan-only 下臂没动过，跳过直线下降计算（它要求实体已在起点）。")
+        else:
+            cart = cart_descend(node, args, tool_after)
+
     arrived = arrived_tf if arrived_tf is not None else (jmax < 3.0)
     if args.plan_only:
         exec_txt = "未执行"
     else:
         exec_txt = "成功" if code == 1 else "失败"
-    ok = code == 1 and arrived and not args.plan_only
+    ok = arrived and not args.plan_only and (code is None or code == 1)
+    plan_txt = "未收到结果" if code is None else ("成功" if code == 1 else "失败")
     print("\n判定：规划 %s，执行 %s，到位 %s（%s）"
-          % ("成功" if code == 1 else "失败",
+          % (plan_txt,
              exec_txt,
              "通过" if arrived else "未通过",
              ("TF 位置阈值 %.3f m" % args.tol_goal) if arrived_tf is not None
              else "关节空间代理阈值 3.0°"))
+    if cart is not None and cart[0] is not None:
+        print("      直线下降可行比例 %.3f（%d 点）" % (cart[0], cart[1]))
     if drift > 0.01:
         print("注意：底盘漂移 %.3f m > 1 cm —— 零速指令不锁位置，臂的反作用力矩推动了整车。"
               % drift)
