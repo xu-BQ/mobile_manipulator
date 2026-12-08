@@ -298,6 +298,30 @@ def fk_check(node, args, vals):
     return (p.position.x, p.position.y, p.position.z)
 
 
+LIST_ARGS = ("--joints", "--pose", "--rpy", "--vel", "--acc")
+
+
+def fix_dash_lists(argv):
+    """把 "--joints -2.87,..." 改写成 "--joints=-2.87,..."。
+
+    argparse 的负数识别只认纯数字（-5 / -1.5），" -2.87,-2.24,..." 这种
+    以负号开头的列表会被当成另一个选项，直接报 "expected one argument"。
+    实测踩过两次：关节目标全是负值时必犯。"""
+    runtime_skip = {"--vel", "--acc"}
+    out, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in LIST_ARGS and i + 1 < len(argv):
+            nxt = argv[i + 1]
+            if a not in runtime_skip and nxt.startswith("-") and "," in nxt:
+                out.append(a + "=" + nxt)
+                i += 2
+                continue
+        out.append(a)
+        i += 1
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--group", default="ur_manipulator")
@@ -327,8 +351,9 @@ def main():
                     help="不把 IK 解折到离当前构型最近的等价角（默认折）")
     ap.add_argument("--no-fk-check", action="store_true",
                     help="跳过折角前后的 FK 自检")
-    ap.add_argument("--from-topic", default="",
-                    help="从该话题读 PoseStamped 当目标（如 /perception/target_pose）")
+    ap.add_argument("--from-topic", nargs="?", const="/perception/target_pose",
+                    default="",
+                    help="从该话题读 PoseStamped 当目标；不带值时默认 /perception/target_pose")
     ap.add_argument("--above", type=float, default=0.17,
                     help="预抓取高度 = 物体中心 + 该值（默认 0.17 对应 0.10 高箱子的顶+0.12）")
     ap.add_argument("--obj-depth", type=float, default=0.06,
@@ -350,7 +375,7 @@ def main():
     ap.add_argument("--cart-step", type=float, default=0.01, help="直线路径离散步长（米）")
     ap.add_argument("--settle", type=float, default=2.0, help="执行后静置秒数再测位姿")
     ap.add_argument("--tol-goal", type=float, default=0.005, help="到位判定（米）")
-    args = ap.parse_args()
+    args = ap.parse_args(fix_dash_lists(sys.argv[1:]))
     pos = [float(v) for v in args.pose.split(",")]
     rpy = [math.radians(float(v)) for v in args.rpy.split(",")]
 

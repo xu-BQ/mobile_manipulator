@@ -270,6 +270,22 @@ class SceneBox(Node):
 
 # ------------------------------------------------------------------- 入口
 
+def fix_dash_lists(argv):
+    """"--pose -0.45,0,0.17" 会被 argparse 当成另一个选项，这里改写成 --pose=-0.45,..."""
+    out, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--pose", "--size") and i + 1 < len(argv):
+            nxt = argv[i + 1]
+            if nxt.startswith("-") and "," in nxt:
+                out.append(a + "=" + nxt)
+                i += 2
+                continue
+        out.append(a)
+        i += 1
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description="MoveIt 规划场景里的抓取箱")
     ap.add_argument("--id", default="grasp_box", help="场景里这个物体的 id")
@@ -289,7 +305,7 @@ def main():
     ap.add_argument("--remove", action="store_true", help="从场景里删掉")
     ap.add_argument("--check", action="store_true", help="只读回，不改")
     ap.add_argument("--use-topic", action="store_true", help="强制用话题写")
-    args, _ = ap.parse_known_args()
+    args, _ = ap.parse_known_args(fix_dash_lists(sys.argv[1:]))
 
     rclpy.init()
     node = SceneBox(args)
