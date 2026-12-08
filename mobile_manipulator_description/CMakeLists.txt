@@ -4,7 +4,7 @@ project(mobile_manipulator_description)
 find_package(ament_cmake REQUIRED)
 
 install(
-  DIRECTORY urdf launch config worlds
+  DIRECTORY urdf launch config worlds maps
   DESTINATION share/${PROJECT_NAME}
 )
 
