@@ -1,0 +1,5 @@
+本目录下的 mobile_manipulator.srdf 由 tools/gen_srdf.py 从展开后的 URDF 自动生成。
+不要手写或手改：20 多个 link 的 disable_collisions 手写必漏，漏一对 MoveIt 就会
+认为该对被永远碰撞，plan 永远失败。
+
+生成方式见 tools/gen_srdf.py 文件头。
