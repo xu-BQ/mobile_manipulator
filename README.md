@@ -1,3 +1,11 @@
+
+
+https://github.com/user-attachments/assets/ad616b7c-6768-489f-9044-fd8d67df081b
+
+
+
+https://github.com/user-attachments/assets/c19704fd-ed4c-4616-997f-6f8219a3475f
+
 # mobile_manipulator — ROS 2 移动操作机器人（UR5e + 差速底盘）
 
 在 **ROS 2 Humble + Gazebo Fortress (gz-sim 6)** 里从零搭的一台移动操作机器人：
