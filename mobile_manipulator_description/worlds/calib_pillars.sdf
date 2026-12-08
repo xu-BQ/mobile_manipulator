@@ -1,0 +1,59 @@
+<?xml version="1.0"?>
+<!-- 标定块：三个不同宽度的立柱，前表面全部对齐在 x=1.60。
+     宽度比 1:2:4，深度相同 —— 因此像素宽度也必须呈 1:2:4，
+     一次就把 fx / cx / 深度单位三件事同时验掉。
+
+     机器人由 base_gazebo.launch.py 生成在世界原点（-z 0.0，x=y=0），
+     相机 camera_link 在 (0.19, 0, 0.17)，朝 +x。
+     所以每个立柱前表面到相机的光轴距离 d = 1.60 - 0.19 = 1.41 m。
+ -->
+<sdf version="1.6">
+  <model name="calib_pillars">
+    <static>true</static>
+
+    <link name="p_small">
+      <pose>1.65 -0.60 0.30 0 0 0</pose>
+      <collision name="col">
+        <geometry><box><size>0.10 0.10 0.60</size></box></geometry>
+      </collision>
+      <visual name="vis">
+        <geometry><box><size>0.10 0.10 0.60</size></box></geometry>
+        <material>
+          <ambient>0.15 0.15 0.15 1</ambient>
+          <diffuse>0.15 0.15 0.15 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+    </link>
+
+    <link name="p_mid">
+      <pose>1.70 -0.15 0.30 0 0 0</pose>
+      <collision name="col">
+        <geometry><box><size>0.20 0.20 0.60</size></box></geometry>
+      </collision>
+      <visual name="vis">
+        <geometry><box><size>0.20 0.20 0.60</size></box></geometry>
+        <material>
+          <ambient>0.45 0.45 0.45 1</ambient>
+          <diffuse>0.45 0.45 0.45 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+    </link>
+
+    <link name="p_big">
+      <pose>1.80 0.30 0.30 0 0 0</pose>
+      <collision name="col">
+        <geometry><box><size>0.40 0.40 0.60</size></box></geometry>
+      </collision>
+      <visual name="vis">
+        <geometry><box><size>0.40 0.40 0.60</size></box></geometry>
+        <material>
+          <ambient>0.75 0.75 0.75 1</ambient>
+          <diffuse>0.75 0.75 0.75 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

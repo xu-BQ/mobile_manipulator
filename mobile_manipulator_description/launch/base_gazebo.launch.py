@@ -41,14 +41,20 @@ def generate_launch_description():
         output="screen",
     )
 
-    # 注意：Fortress 的 depth 传感器不发布 camera_info（ign topic -i 显示 0 个发布者），
-    # 所以这里不桥它。需要内参时按 horizontal_fov 与分辨率自算：fx = 320 / tan(30°)。
+    # 相机：rgbd_camera 一次给出四路，全部桥过去。
+    #   /camera/image        彩色 rgb8          （后续检测用）
+    #   /camera/depth_image  深度 32FC1，单位米   （像素→空间点的依据）
+    #   /camera/points       点云，xyz 已是米     （聚类/求质心用）
+    #   /camera/camera_info  内参 K，有真值       （不用再按 hfov 手算）
+    # frame_id 统一由 URDF 里的 gz_frame_id 指定为 camera_optical_frame。
     camera_bridge = Node(
         package="ros_gz_bridge",
         executable="parameter_bridge",
         arguments=[
-            "/camera@sensor_msgs/msg/Image[gz.msgs.Image",
+            "/camera/image@sensor_msgs/msg/Image[gz.msgs.Image",
+            "/camera/depth_image@sensor_msgs/msg/Image[gz.msgs.Image",
             "/camera/points@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked",
+            "/camera/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo",
         ],
         output="screen",
     )

@@ -1,0 +1,105 @@
+<?xml version="1.0"?>
+<!-- 独立试验世界：只为验证 rgbd_camera 传感器能不能出「米制深度」。
+
+     几何是真值可算的：
+       相机  在 (0, 0, 0.50)，朝 +x，水平
+       目标  0.20 x 0.20 x 0.60 的方块，中心在 (2.0, 0, 0.30)
+              → 前表面在 x = 1.90，z 从 0 到 0.60（把相机高度 0.50 包在中间）
+     所以相机光轴正中那一点打到方块前表面，深度必须 = 1.90 m。
+
+     这个文件和机器人无关，不改 URDF、不改机器人世界的任何东西。
+ -->
+<sdf version="1.6">
+  <world name="rgbd_test">
+
+    <physics name="1ms" type="ignored">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <plugin filename="ignition-gazebo-physics-system"
+            name="ignition::gazebo::systems::Physics"/>
+    <plugin filename="ignition-gazebo-user-commands-system"
+            name="ignition::gazebo::systems::UserCommands"/>
+    <plugin filename="ignition-gazebo-scene-broadcaster-system"
+            name="ignition::gazebo::systems::SceneBroadcaster"/>
+    <!-- 关键：没有 sensors-system，任何 <sensor> 都不会实例化，且不报错 -->
+    <plugin filename="ignition-gazebo-sensors-system"
+            name="ignition::gazebo::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+
+    <light type="directional" name="sun">
+      <cast_shadows>false</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <attenuation>
+        <range>1000</range><constant>0.9</constant>
+        <linear>0.01</linear><quadratic>0.001</quadratic>
+      </attenuation>
+      <direction>-0.5 0.1 -0.9</direction>
+    </light>
+
+    <model name="ground">
+      <static>true</static>
+      <link name="link">
+        <collision name="col">
+          <geometry><plane><normal>0 0 1</normal><size>20 20</size></plane></geometry>
+        </collision>
+        <visual name="vis">
+          <geometry><plane><normal>0 0 1</normal><size>20 20</size></plane></geometry>
+          <material>
+            <ambient>0.5 0.5 0.5 1</ambient>
+            <diffuse>0.5 0.5 0.5 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="target">
+      <static>true</static>
+      <pose>2.0 0 0.30 0 0 0</pose>
+      <link name="link">
+        <collision name="col">
+          <geometry><box><size>0.20 0.20 0.60</size></box></geometry>
+        </collision>
+        <visual name="vis">
+          <geometry><box><size>0.20 0.20 0.60</size></box></geometry>
+          <material>
+            <ambient>0.2 0.2 0.9 1</ambient>
+            <diffuse>0.2 0.2 0.9 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="probe_cam">
+      <static>true</static>
+      <pose>0 0 0.50 0 0 0</pose>
+      <link name="camera_link">
+        <sensor type="rgbd_camera" name="rgbd">
+          <always_on>true</always_on>
+          <update_rate>10</update_rate>
+          <visualize>false</visualize>
+          <topic>cam</topic>
+          <!-- 数据是光学约定（z 朝前），所以 frame_id 也必须是光学系 -->
+          <gz_frame_id>probe_camera_optical</gz_frame_id>
+          <camera>
+            <horizontal_fov>1.0471975</horizontal_fov>
+            <image>
+              <width>640</width>
+              <height>480</height>
+              <format>R8G8B8</format>
+            </image>
+            <clip>
+              <near>0.10</near>
+              <far>8.0</far>
+            </clip>
+          </camera>
+        </sensor>
+      </link>
+    </model>
+
+  </world>
+</sdf>

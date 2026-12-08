@@ -195,23 +195,35 @@
     <origin xyz="0 0 0" rpy="-1.5707963268 0 -1.5707963268"/>
   </joint>
 
+  <!-- 深度相机：用 rgbd_camera 而不是 depth。
+       理由（都是实测出来的，不是抄文档）：
+       1. depth 类型只发深度，后续做检测还需要彩色图；rgbd 同时给出
+          {topic}/image(rgb8)、depth_image(float32 米)、points、camera_info。
+       2. depth 类型在本机 gz-sim6 上确实会发 camera_info 话题，但发布者一直是 0；
+          rgbd 的 camera_info 实测有消息，K = fx 554.2563 / fy 554.2563 / cx 320 / cy 240，
+          内参从此有官方来源，不再靠 320/tan(30°) 手算。
+       3. gz_frame_id 必须是光学系（z 朝前）：gz 的图像与点云都按光学约定生成，
+          标成 camera_link（x 朝前）会让下游 TF 变换整体错 90°。
+          实测填一个 TF 里并不存在的帧名也不会导致不发布，所以这里直接用光学帧。 -->
   <gazebo reference="camera_link">
-    <sensor type="depth" name="depth_camera">
+    <sensor type="rgbd_camera" name="rgbd_camera">
       <always_on>true</always_on>
       <update_rate>15</update_rate>
-      <visualize>true</visualize>
+      <visualize>false</visualize>
       <topic>camera</topic>
-      <gz_frame_id>camera_link</gz_frame_id>
+      <gz_frame_id>camera_optical_frame</gz_frame_id>
       <camera>
         <horizontal_fov>1.0471975</horizontal_fov>
         <image>
           <width>640</width>
           <height>480</height>
-          <format>R_FLOAT32</format>
+          <format>R8G8B8</format>
         </image>
+        <!-- near 抬到 0.10：距镜面 5 cm 内的点对抓取没有意义，且更容易被自身结构挡到。
+             far 取 8.0，覆盖整个 6 m 测试房间（最远对角约 8.4 m，够用）。 -->
         <clip>
-          <near>0.05</near>
-          <far>5.0</far>
+          <near>0.10</near>
+          <far>8.0</far>
         </clip>
       </camera>
     </sensor>
