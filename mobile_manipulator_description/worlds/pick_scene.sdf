@@ -1,0 +1,90 @@
+<?xml version="1.0"?>
+<!-- 阶段 4 第 2 小步的检测场景：作为独立静态模型 spawn 进 base_world。
+
+     依赖（确定存在）：base_gazebo.launch.py 会在 2 s 时生成 test_room 模型，
+     房间尺寸 6×6 m、墙内表面 ±2.975、墙高 1.0、地面 z=0。本文件不重复房间几何。
+
+     本模型内容：
+       1) 三根标定立柱（前表面 x=1.60，与阶段 4 第 1 小步完全一致，可交叉验证）
+       2) 一个 0.10 m 绿色立方体，中心 (1.10, -0.30, 0.05) → 前表面 x=1.05
+
+     相机 camera_link 在 (0.19, 0, 0.17)，朝 +x，fx=fy=554.2563、cx=320、cy=240。
+     由此可手算绿块的像素位置（这是验收时"先预测"的依据）：
+
+       深度      D = 1.05 - 0.19 = 0.86 m
+       横向中心  u = 320 + 554.2563 * 0.30 / 0.86 = 513.3
+       纵向中心  v = 240 + 554.2563 * 0.12 / 0.86 = 317.3
+       像素宽高  554.2563 * 0.10 / 0.86 = 64.4 px
+
+     三维真值（绿块【前表面】中心，不是几何中心）：
+       (1.05, -0.30, 0.05)     几何中心是 (1.10, -0.30, 0.05)，相差半个厚度 0.05 m
+ -->
+<sdf version="1.6">
+  <model name="pick_scene">
+    <static>true</static>
+
+    <!-- ===== 三根标定立柱（与 calib_pillars.sdf 一致） ===== -->
+    <link name="p_small">
+      <pose>1.65 -0.60 0.30 0 0 0</pose>
+      <collision name="col">
+        <geometry><box><size>0.10 0.10 0.60</size></box></geometry>
+      </collision>
+      <visual name="vis">
+        <geometry><box><size>0.10 0.10 0.60</size></box></geometry>
+        <material>
+          <ambient>0.15 0.15 0.15 1</ambient>
+          <diffuse>0.15 0.15 0.15 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+    </link>
+
+    <link name="p_mid">
+      <pose>1.70 -0.15 0.30 0 0 0</pose>
+      <collision name="col">
+        <geometry><box><size>0.20 0.20 0.60</size></box></geometry>
+      </collision>
+      <visual name="vis">
+        <geometry><box><size>0.20 0.20 0.60</size></box></geometry>
+        <material>
+          <ambient>0.45 0.45 0.45 1</ambient>
+          <diffuse>0.45 0.45 0.45 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+    </link>
+
+    <link name="p_big">
+      <pose>1.80 0.30 0.30 0 0 0</pose>
+      <collision name="col">
+        <geometry><box><size>0.40 0.40 0.60</size></box></geometry>
+      </collision>
+      <visual name="vis">
+        <geometry><box><size>0.40 0.40 0.60</size></box></geometry>
+        <material>
+          <ambient>0.75 0.75 0.75 1</ambient>
+          <diffuse>0.75 0.75 0.75 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+    </link>
+
+    <!-- ===== 目标物：绿色立方体 ===== -->
+    <link name="target_cube">
+      <pose>1.10 -0.30 0.05 0 0 0</pose>
+      <collision name="col">
+        <geometry><box><size>0.10 0.10 0.10</size></box></geometry>
+      </collision>
+      <visual name="vis">
+        <geometry><box><size>0.10 0.10 0.10</size></box></geometry>
+        <material>
+          <!-- 选绿色而不是红色：红色在 HSV 里跨 0/180 两个区间，要两段阈值合并；
+               绿色只有一段。第一次做检测，少一个变量。 -->
+          <ambient>0.0 0.35 0.0 1</ambient>
+          <diffuse>0.10 0.80 0.10 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>
