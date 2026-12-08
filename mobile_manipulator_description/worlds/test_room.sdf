@@ -1,0 +1,74 @@
+<?xml version="1.0"?>
+<!-- 一个 6 m × 6 m 的封闭房间 + 两个障碍物，用于雷达与后面的 SLAM/Nav2。
+     作为独立模型通过 ros_gz_sim create -file 生成，不修改世界文件本身
+     （保持"世界文件只有 sensors-system 这一处改动"的单变量状态）。 -->
+<sdf version="1.6">
+  <model name="test_room">
+    <static>true</static>
+    <link name="room">
+
+      <!-- 四面墙：6 m × 6 m，高 1.0 m，厚 0.05 m -->
+      <visual name="wall_north">
+        <pose>0 3 0.5 0 0 0</pose>
+        <geometry><box><size>6.0 0.05 1.0</size></box></geometry>
+        <material><ambient>0.6 0.6 0.65 1</ambient><diffuse>0.7 0.7 0.75 1</diffuse></material>
+      </visual>
+      <collision name="wall_north">
+        <pose>0 3 0.5 0 0 0</pose>
+        <geometry><box><size>6.0 0.05 1.0</size></box></geometry>
+      </collision>
+
+      <visual name="wall_south">
+        <pose>0 -3 0.5 0 0 0</pose>
+        <geometry><box><size>6.0 0.05 1.0</size></box></geometry>
+        <material><ambient>0.6 0.6 0.65 1</ambient><diffuse>0.7 0.7 0.75 1</diffuse></material>
+      </visual>
+      <collision name="wall_south">
+        <pose>0 -3 0.5 0 0 0</pose>
+        <geometry><box><size>6.0 0.05 1.0</size></box></geometry>
+      </collision>
+
+      <visual name="wall_east">
+        <pose>3 0 0.5 0 0 0</pose>
+        <geometry><box><size>0.05 6.0 1.0</size></box></geometry>
+        <material><ambient>0.6 0.6 0.65 1</ambient><diffuse>0.7 0.7 0.75 1</diffuse></material>
+      </visual>
+      <collision name="wall_east">
+        <pose>3 0 0.5 0 0 0</pose>
+        <geometry><box><size>0.05 6.0 1.0</size></box></geometry>
+      </collision>
+
+      <visual name="wall_west">
+        <pose>-3 0 0.5 0 0 0</pose>
+        <geometry><box><size>0.05 6.0 1.0</size></box></geometry>
+        <material><ambient>0.6 0.6 0.65 1</ambient><diffuse>0.7 0.7 0.75 1</diffuse></material>
+      </visual>
+      <collision name="wall_west">
+        <pose>-3 0 0.5 0 0 0</pose>
+        <geometry><box><size>0.05 6.0 1.0</size></box></geometry>
+      </collision>
+
+      <!-- 两个障碍物：给 SLAM 提供特征、给 Nav2 提供绕障对象 -->
+      <visual name="box_a">
+        <pose>1.5 0.8 0.3 0 0 0</pose>
+        <geometry><box><size>0.4 0.4 0.6</size></box></geometry>
+        <material><ambient>0.5 0.3 0.2 1</ambient><diffuse>0.6 0.4 0.3 1</diffuse></material>
+      </visual>
+      <collision name="box_a">
+        <pose>1.5 0.8 0.3 0 0 0</pose>
+        <geometry><box><size>0.4 0.4 0.6</size></box></geometry>
+      </collision>
+
+      <visual name="box_b">
+        <pose>-1.2 -1.0 0.4 0 0 0</pose>
+        <geometry><box><size>0.3 0.3 0.8</size></box></geometry>
+        <material><ambient>0.2 0.4 0.5 1</ambient><diffuse>0.3 0.5 0.6 1</diffuse></material>
+      </visual>
+      <collision name="box_b">
+        <pose>-1.2 -1.0 0.4 0 0 0</pose>
+        <geometry><box><size>0.3 0.3 0.8</size></box></geometry>
+      </collision>
+
+    </link>
+  </model>
+</sdf>

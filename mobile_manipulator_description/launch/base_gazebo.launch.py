@@ -53,6 +53,14 @@ def generate_launch_description():
         output="screen",
     )
 
+    # 2D 激光雷达：gz.msgs.LaserScan -> sensor_msgs/msg/LaserScan
+    scan_bridge = Node(
+        package="ros_gz_bridge",
+        executable="parameter_bridge",
+        arguments=["/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan"],
+        output="screen",
+    )
+
     robot_state_publisher = Node(
         package="robot_state_publisher",
         executable="robot_state_publisher",
@@ -102,13 +110,27 @@ def generate_launch_description():
         output="screen",
     )
 
+    # 房间与障碍物：作为独立静态模型生成，世界文件本身不动（保持单变量）
+    room_file = os.path.join(desc_share, "worlds", "test_room.sdf")
+    spawn_room = Node(
+        package="ros_gz_sim",
+        executable="create",
+        arguments=[
+            "-file", room_file,
+            "-name", "test_room",
+            "-x", "0.0", "-y", "0.0", "-z", "0.0",
+        ],
+        output="screen",
+    )
+
     return LaunchDescription([
         gz_sim,
         clock_bridge,
         camera_bridge,
+        scan_bridge,
         robot_state_publisher,
         # Gazebo 的 create 服务要等世界加载完才就绪，这里按经验给 2 s 余量
-        TimerAction(period=2.0, actions=[spawn_entity]),
+        TimerAction(period=2.0, actions=[spawn_room, spawn_entity]),
         # controller_manager 由 gz_ros2_control 插件在模型生成后才创建，故依次延后
         TimerAction(period=4.0, actions=[spawn_jsb]),
         TimerAction(period=5.0, actions=[spawn_diff_drive]),

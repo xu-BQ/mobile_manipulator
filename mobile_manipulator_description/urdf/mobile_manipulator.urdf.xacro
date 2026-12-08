@@ -13,9 +13,6 @@
   <xacro:property name="base_length" value="0.42"/>
   <xacro:property name="base_width" value="0.30"/>
   <xacro:property name="base_height" value="0.10"/>
-  <!-- 底盘质量 40 kg：由力矩平衡反解。
-       UR5e 水平前伸时臂质心约在 base 系 x=+0.47，支撑边界（前万向轮）x=+0.17，
-       要满足 18.4*0.47/(m+18.4) < 0.17 需 m > 32.5 kg，取 40 留余量。 -->
   <xacro:property name="base_mass" value="40.0"/>
   <xacro:property name="base_z" value="0.10"/>
 
@@ -217,6 +214,63 @@
           <far>5.0</far>
         </clip>
       </camera>
+    </sensor>
+  </gazebo>
+
+  <!-- ============ 2D 激光雷达 ============ -->
+  <!-- 装在底盘前上部（相机之上、机械臂之前），360° 扫描。
+       gpu_lidar 走渲染管线，依赖世界文件里的 sensors-system（第 2 小步已补）。 -->
+  <link name="lidar_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.04"/>
+      </geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.04"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.05"/>
+      <inertia ixx="0.00002" ixy="0" ixz="0" iyy="0.00002" iyz="0" izz="0.00003"/>
+    </inertial>
+  </link>
+
+  <joint name="lidar_joint" type="fixed">
+    <parent link="base_chassis"/>
+    <child link="lidar_link"/>
+    <origin xyz="0.12 0 0.10" rpy="0 0 0"/>
+  </joint>
+
+  <gazebo reference="lidar_link">
+    <sensor type="gpu_lidar" name="lidar">
+      <always_on>true</always_on>
+      <update_rate>10</update_rate>
+      <visualize>true</visualize>
+      <topic>scan</topic>
+      <gz_frame_id>lidar_link</gz_frame_id>
+      <lidar>
+        <scan>
+          <horizontal>
+            <samples>720</samples>
+            <resolution>1</resolution>
+            <min_angle>-3.14159265</min_angle>
+            <max_angle>3.14159265</max_angle>
+          </horizontal>
+        </scan>
+        <range>
+          <!-- 最小距离取 0.25：实测 0.10 时朝后的射线会打到 UR 的 base_link 圆柱
+               （距雷达约 0.095），在扫掠里形成一圈"自撞"幻影点，污染建图。 -->
+          <min>0.25</min>
+          <max>12.0</max>
+          <resolution>0.01</resolution>
+        </range>
+      </lidar>
     </sensor>
   </gazebo>
 
