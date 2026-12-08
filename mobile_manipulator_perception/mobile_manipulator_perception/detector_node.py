@@ -21,10 +21,10 @@
    rgb8 的长度是 w*h*3、32FC1 是 w*h*4，都能当场校验。多一层 cv_bridge 就多
    一处可能悄悄改语义的地方 —— 0013 那个"字节当浮点"的错误就是这么来的。
 
-3) 输出的是【可见表面质心】，不是【物体几何中心】。
-   单视角只能看到正面，几何中心要靠"知道尺寸"或"对称性假设"。这个定义差异
-   必须在验收时计入：对 0.10 m 的立方体，两者相差 0.05 m。把定义写进话题名
-   （/perception/target_pose 的 position 就是表面质心）比让下游去猜要好。
+3) 输出的是【有向包围盒中心】，不是【可见表面质心】。
+   表面质心的系统性偏差在 0014 里量化过：0.86 m 处 7.1 mm，来源是斜视时能
+   看到侧面的一小条。改用 minAreaRect 求足迹矩形后，矩形中心就是底面中心，
+   这个偏差被消掉；代价是"看不到的那半个足迹"要靠对称性假设，必须写进文档。
 
 4) 用中位数而不是均值。
    深度图在物体边缘有混合像素（一个像素里一半物体一半背景），飞点会拉偏均值，
@@ -138,14 +138,35 @@ def apply_tf(pts, tf):
     return pts @ R.T + np.array([t.x, t.y, t.z])
 
 
-def pca_yaw(pts):
-    """XY 平面主方向 → yaw。对立方体这种对称物体不可信（模 90°），
-    只有长条/长方体才有意义。是为了让 Marker 有个朝向，不是位姿解算。"""
-    xy = pts[:, :2] - pts[:, :2].mean(axis=0)
-    cov = xy.T @ xy
-    evals, evecs = np.linalg.eigh(cov)
-    v = evecs[:, int(np.argmax(evals))]
-    return math.atan2(float(v[1]), float(v[0]))
+def estimate_box(pts_world):
+    """可见表面点集 → 有向包围盒。
+
+    为什么用 minAreaRect 而不是 PCA：
+      PCA 给的是"方差最大方向"，对 L 形（正面 + 一个侧面）会被两个臂的面积
+      加权，斜视角度大时会偏；minAreaRect 求的是"最小面积外接矩形"，L 形的
+      两条正交边本来就定义了真实朝向，对齐更稳。
+
+    返回 (center_xyz, (L, W, H), yaw_deg)：
+      center 的 xy = 矩形中心 ≈ 底面中心（不再是可见表面质心）
+      center 的 z  = 可见点 z 范围的中心（正面板跨满全高）
+      yaw 归一化到 [-90, 90)：长方体绕 z 转 180° 与原来等价
+    """
+    xy = np.ascontiguousarray(pts_world[:, :2].astype(np.float32))
+    rect = cv2.minAreaRect(xy)
+    corners = cv2.boxPoints(rect)     # 用角点算方向，避开 OpenCV 版本间 angle 约定的差异
+    e1 = corners[1] - corners[0]
+    e2 = corners[2] - corners[1]
+    d1, d2 = float(np.linalg.norm(e1)), float(np.linalg.norm(e2))
+    long_edge = e1 if d1 >= d2 else e2
+    yaw = math.degrees(math.atan2(float(long_edge[1]), float(long_edge[0])))
+    yaw = ((yaw + 90.0) % 180.0) - 90.0
+
+    cx = float(np.mean(corners[:, 0]))
+    cy = float(np.mean(corners[:, 1]))
+    zmin, zmax = float(pts_world[:, 2].min()), float(pts_world[:, 2].max())
+    center = np.array([cx, cy, 0.5 * (zmin + zmax)])
+    size = (max(d1, d2), min(d1, d2), zmax - zmin)
+    return center, size, yaw
 
 
 # ---------------------------------------------------------------- 节点部分
@@ -165,7 +186,14 @@ class TargetDetector(Node):
         self.declare_parameter("hsv_high", [80, 255, 255])
         self.declare_parameter("min_area", 300)
         self.declare_parameter("max_range", 3.0)
-        self.declare_parameter("depth_tol", 0.05)
+        # 深度一致性容差。取值必须【大于目标面自身的深度跨度】，
+        # 而跨度 = 面尺寸 × sin(面与像平面的夹角)。
+        #   立方体正对：0.10 × sin0°  = 0 → 0.05 够
+        #   长方体转 25°、光轴夹角约 40°：0.20 × sin40° = 0.13 → 0.05 会把长面切掉一半，
+        #   实测后果是包围盒退化成 0.12×0.10、yaw 差 90°。
+        # 所以取 0.20：既裁掉背景飞点（房间背景在 2.785 m，远大于 0.20），
+        # 又不切真实几何。
+        self.declare_parameter("depth_tol", 0.20)
         self.declare_parameter("sync_slop", 0.05)
 
         p = self.get_parameter
@@ -244,18 +272,15 @@ class TargetDetector(Node):
             return
 
         pts_t = apply_tf(pts, tf)
-        center = np.median(pts_t, axis=0)
-        # 尺寸用 min/max：trim_by_depth 已经把飞点清掉，此时 min/max 是无偏的；
-        # 改用 5/95 分位反而会系统性缩水约 10%（均匀方块实测 0.087 vs 0.099）。
-        size = pts_t.max(axis=0) - pts_t.min(axis=0)
-        yaw = pca_yaw(pts_t)
+        center, size, yaw_deg = estimate_box(pts_t)
 
-        self.publish(img_msg.header.stamp, center, yaw, size, pts.shape[0])
+        self.publish(img_msg.header.stamp, center, math.radians(yaw_deg), size,
+                     pts.shape[0])
         self.n_hits += 1
         self.get_logger().info(
             "目标 @ %s：xyz=(%.3f, %.3f, %.3f) 尺寸=(%.3f, %.3f, %.3f) yaw=%.1f° 点=%d"
             % (self.target_frame, center[0], center[1], center[2],
-               size[0], size[1], size[2], math.degrees(yaw), pts.shape[0]),
+               size[0], size[1], size[2], yaw_deg, pts.shape[0]),
             throttle_duration_sec=1.0)
 
     def lookup(self, source_frame, stamp):

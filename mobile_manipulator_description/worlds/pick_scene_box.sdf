@@ -1,0 +1,92 @@
+<?xml version="1.0"?>
+<!-- 阶段 4 第 3 小步的场景：把对称的立方体换成长方体，让"朝向"可辨。
+
+     为什么必须换：立方体绕竖直轴转 90° 后外观完全一样，任何算法给出的 yaw
+     都是模 90° 的，验不了。长方体有长边，长边方向才是唯一确定的。
+
+     依赖（确定存在）：base_gazebo.launch.py 会在 2 s 时生成 test_room 模型。
+     本文件不重复房间几何。
+
+     本模型内容：
+       1) 三根标定立柱（前表面 x=1.60，与 0013/0014 一致，可交叉验证）
+       2) 一个 0.20 × 0.12 × 0.10 的绿色长方体
+          中心 (1.10, -0.25, 0.05)，绕竖直轴转 25°
+
+     相机 camera_link 在 (0.19, 0, 0.17)，朝 +x，fx=fy=554.2563、cx=320、cy=240。
+
+     三维真值（几何中心，不是可见表面中心）：
+       位置 (1.10, -0.25, 0.05)
+       朝向 25°（长边方向，绕 +z）
+       尺寸 (0.200, 0.120, 0.100)
+
+     可手算的预测（倾斜 25° 时，长面与光轴夹角约 40°）：
+       长方体的表面深度会跨 0.20 × sin40° ≈ 0.13 m
+       → 深度一致性容差必须 ≥ 0.13，否则长面会被切掉一半（见 detector 注释）
+ -->
+<sdf version="1.6">
+  <model name="pick_scene_box">
+    <static>true</static>
+
+    <!-- ===== 三根标定立柱（与 calib_pillars.sdf 一致） ===== -->
+    <link name="p_small">
+      <pose>1.65 -0.60 0.30 0 0 0</pose>
+      <collision name="col">
+        <geometry><box><size>0.10 0.10 0.60</size></box></geometry>
+      </collision>
+      <visual name="vis">
+        <geometry><box><size>0.10 0.10 0.60</size></box></geometry>
+        <material>
+          <ambient>0.15 0.15 0.15 1</ambient>
+          <diffuse>0.15 0.15 0.15 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+    </link>
+
+    <link name="p_mid">
+      <pose>1.70 -0.15 0.30 0 0 0</pose>
+      <collision name="col">
+        <geometry><box><size>0.20 0.20 0.60</size></box></geometry>
+      </collision>
+      <visual name="vis">
+        <geometry><box><size>0.20 0.20 0.60</size></box></geometry>
+        <material>
+          <ambient>0.45 0.45 0.45 1</ambient>
+          <diffuse>0.45 0.45 0.45 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+    </link>
+
+    <link name="p_big">
+      <pose>1.80 0.30 0.30 0 0 0</pose>
+      <collision name="col">
+        <geometry><box><size>0.40 0.40 0.60</size></box></geometry>
+      </collision>
+      <visual name="vis">
+        <geometry><box><size>0.40 0.40 0.60</size></box></geometry>
+        <material>
+          <ambient>0.75 0.75 0.75 1</ambient>
+          <diffuse>0.75 0.75 0.75 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+    </link>
+
+    <!-- ===== 目标物：0.20 × 0.12 × 0.10，绕 z 转 25°（0.436332 rad） ===== -->
+    <link name="target_box">
+      <pose>1.10 -0.25 0.05 0 0 0.436332</pose>
+      <collision name="col">
+        <geometry><box><size>0.20 0.12 0.10</size></box></geometry>
+      </collision>
+      <visual name="vis">
+        <geometry><box><size>0.20 0.12 0.10</size></box></geometry>
+        <material>
+          <ambient>0.0 0.35 0.0 1</ambient>
+          <diffuse>0.10 0.80 0.10 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>
