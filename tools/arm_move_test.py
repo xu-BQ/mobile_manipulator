@@ -145,14 +145,9 @@ def solve_ik(node, args, pos, quat, state):
     ps.pose.orientation.z, ps.pose.orientation.w = quat[2], quat[3]
     base = [state[j] for j in ARM_JOINTS]
     cli = node.create_client(ik_cls, ik_name)
-    tries = max(1, int(args.ik_tries))
-    for k in range(tries):
-        if k == 0:
-            seed = list(base)
-        else:
-            rng = random.Random(k * 7919)          # 固定种子：结果可复现
-            seed = [base[i] + rng.uniform(-0.5, 0.5)
-                    for i in range(len(ARM_JOINTS))]
+
+    def _try(seed, avoid):
+        """一次 IK 请求。返回 (error_code, 解 或 None)。"""
         js = JointState()
         js.name = list(ARM_JOINTS)
         js.position = list(seed)
@@ -162,7 +157,7 @@ def solve_ik(node, args, pos, quat, state):
         setf(ikr, "ik_link_name", args.link)
         setf(ikr, "pose_stamped", ps)
         if "avoid_collisions" in fields(ikr):
-            ikr.avoid_collisions = True
+            ikr.avoid_collisions = bool(avoid)
         if "robot_state" in fields(ikr):
             rs = ikr.robot_state
             rs.joint_state = js
@@ -176,26 +171,47 @@ def solve_ik(node, args, pos, quat, state):
         fut = cli.call_async(req)
         rclpy.spin_until_future_complete(node, fut, timeout_sec=20.0)
         if fut.result() is None:
-            print("  第 %d 次：%s 调用无返回" % (k + 1, ik_name))
-            continue
+            return None, None
         res = fut.result()
         ec = getf(res, "error_code")
         code = ec.val if ec is not None else None
         if code != 1:
-            print("  第 %d 次：error_code=%s，换种子再试" % (k + 1, code))
-            continue
+            return code, None
         sol = res.solution.joint_state
         d = dict(zip(sol.name, sol.position))
-        miss = [j for j in ARM_JOINTS if j not in d]
-        if miss:
-            print("  第 %d 次：解缺关节 %s" % (k + 1, miss))
+        if any(j not in d for j in ARM_JOINTS):
+            return code, None
+        return code, [d[j] for j in ARM_JOINTS]
+
+    tries = max(1, int(args.ik_tries))
+    avoid = not args.ik_ignore_collision
+    for k in range(tries):
+        if k == 0:
+            seed = list(base)
+        else:
+            rng = random.Random(k * 7919)          # 固定种子：结果可复现
+            seed = [base[i] + rng.uniform(-0.5, 0.5)
+                    for i in range(len(ARM_JOINTS))]
+        code, sol = _try(seed, avoid)
+        if sol is None:
+            print("  第 %d 次：error_code=%s，换种子再试" % (k + 1, code))
             continue
         if k > 0:
             print("  第 %d 次换种子才拿到解" % (k + 1))
-        return [d[j] for j in ARM_JOINTS]
-    print("【失败】换了 %d 个种子都没拿到无碰撞解（该位姿在这个安装高度下可能真到不了）"
-          % tries)
+        return sol
+
+    # 诊断：六次都失败时忽略碰撞再解一次，用来分辨"被物体挡住"和"够不到"
+    code_ign, sol_ign = _try(base, False)
+    if sol_ign is not None:
+        print("【诊断】%d 个种子都拿不到无碰撞解，但忽略碰撞后 error_code=1" % tries)
+        print("        → 这个位姿**够得到**，是规划场景里的物体把它占住了")
+        print("        → 若本意就是进到物体里（比如抓取），加 --ik-ignore-collision")
+    else:
+        print("【失败】换了 %d 个种子都没拿到无碰撞解；忽略碰撞也失败（code=%s）"
+              % (tries, code_ign))
+        print("        → 该位姿在这个安装高度下确实到不了")
     return None
+
 
 
 def cart_descend(node, args, tool_pose):
@@ -321,6 +337,8 @@ def main():
                     help="判定视线方向用的相机 link")
     ap.add_argument("--wait-topic", type=float, default=5.0,
                     help="等话题消息的秒数")
+    ap.add_argument("--ik-ignore-collision", action="store_true",
+                    help="IK 时不做碰撞检查（要刻意进到物体里时用）")
     ap.add_argument("--ik-tries", type=int, default=6,
                     help="IK 换种子重试次数（KDL 每次只给一个解，撞了就 -31）")
     ap.add_argument("--ik", action="store_true",
