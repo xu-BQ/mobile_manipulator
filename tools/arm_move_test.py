@@ -794,7 +794,10 @@ def main():
         exec_txt = "未执行"
     else:
         exec_txt = "成功" if code == 1 else "失败"
-    ok = arrived and not args.plan_only and (code is None or code == 1)
+    cart_ok = True
+    if args.cart_drop > 0.0 and cart is not None and cart[0] is not None:
+        cart_ok = cart[0] >= 0.999          # 只走通一部分 = 没到位，不算通过
+    ok = arrived and cart_ok and not args.plan_only and (code is None or code == 1)
     plan_txt = "未收到结果" if code is None else ("成功" if code == 1 else "失败")
     print("\n判定：规划 %s，执行 %s，到位 %s（%s）"
           % (plan_txt,
@@ -804,6 +807,10 @@ def main():
              else "关节空间代理阈值 3.0°"))
     if cart is not None and cart[0] is not None:
         print("      直线下降可行比例 %.3f（%d 点）" % (cart[0], cart[1]))
+        if cart[0] < 0.999:
+            print("      直线下降 不完整：最后 %.3f m 走不通，末端停在半路 —— 这次不算到位"
+                  % ((1.0 - cart[0]) * args.cart_drop))
+            print("      （加场景前同一路径是 1.000；差别就是箱子现在在规划世界里）")
     if drift > 0.01:
         print("注意：底盘漂移 %.3f m > 1 cm —— 零速指令不锁位置，臂的反作用力矩推动了整车。"
               % drift)
