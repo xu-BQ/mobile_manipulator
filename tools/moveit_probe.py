@@ -125,6 +125,8 @@ def main():
     ap.add_argument("--frame", default="odom")
     ap.add_argument("--pose", default="0.45,0.00,0.40", help="目标位置 x,y,z（米）")
     ap.add_argument("--rpy", default="180,0,0", help="目标姿态 rpy（度）；180,0,0 = 工具朝下")
+    ap.add_argument("--fk", default="", metavar="J1,...,J6",
+                    help="只做 FK 然后退出：给 6 个关节角（弧度），让它和 TF 对撞")
     ap.add_argument("--tol-pos", type=float, default=0.001)
     ap.add_argument("--tol-ang", type=float, default=0.1)
     args = ap.parse_args()
@@ -166,6 +168,69 @@ def main():
         rclpy.shutdown()
         sys.exit(2)
     print("\n当前臂关节：" + ", ".join("%s=%.3f" % (j, state[j]) for j in ARM_JOINTS))
+
+    # ---- 1.5) --fk：只做正向运动学，用来和 robot_state_publisher 的 TF 对撞
+    if args.fk:
+        vals = [float(v) for v in args.fk.split(",")]
+        if len(vals) != len(ARM_JOINTS):
+            print("【失败】--fk 要 6 个数，收到 %d 个" % len(vals))
+            node.destroy_node()
+            rclpy.shutdown()
+            sys.exit(2)
+        from moveit_msgs.msg import RobotState
+        fk_name, fk_type = wait_service(node, "/compute_fk",
+                                       ["GetPositionFK", "ComputeFK", "FK"])
+        if fk_name is None:
+            print("【失败】图里没有 FK 服务")
+            node.destroy_node()
+            rclpy.shutdown()
+            sys.exit(2)
+        print("\nFK 服务：%s\n  类型：%s" % (fk_name, fk_type))
+        fk_cls = load_srv(fk_type)
+        fk_req = fk_cls.Request()
+        if "header" in fields(fk_req):
+            fk_req.header.frame_id = args.frame
+            fk_req.header.stamp = node.get_clock().now().to_msg()
+        setf(fk_req, "fk_link_names", [args.link])
+        rs_in = RobotState()
+        rs_in.joint_state.name = ARM_JOINTS
+        rs_in.joint_state.position = vals
+        rs_in.is_diff = False
+        setf(fk_req, "robot_state", rs_in)
+
+        print("\n喂给 MoveIt 的关节（弧度）：" + ", ".join("%s=%.4f" % (j, v)
+                                                        for j, v in zip(ARM_JOINTS, vals)))
+        cli = node.create_client(fk_cls, fk_name)
+        fut = cli.call_async(fk_req)
+        rclpy.spin_until_future_complete(node, fut, timeout_sec=15.0)
+        if fut.result() is None:
+            print("【失败】%s 调用无返回" % fk_name)
+            node.destroy_node()
+            rclpy.shutdown()
+            sys.exit(2)
+        res = fut.result()
+        ec = getf(res, "error_code")
+        print("error_code=%s" % (ec.val if ec is not None else "?"))
+        poses = getf(res, "pose_stamped")
+        if not poses:
+            print("【失败】FK 没返回位姿（响应字段：%s）" % dump(res))
+            node.destroy_node()
+            rclpy.shutdown()
+            sys.exit(3)
+        fk = poses[0].pose
+        # 四元数 -> rpy（度），用标准 ZYX 公式
+        qx, qy, qz, qw = fk.orientation.x, fk.orientation.y, fk.orientation.z, fk.orientation.w
+        roll = math.atan2(2 * (qw * qx + qy * qz), 1 - 2 * (qx * qx + qy * qy))
+        pitch = math.asin(max(-1.0, min(1.0, 2 * (qw * qy - qz * qx))))
+        yaw = math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+        print("\n>>> MoveIt FK：%s 在 %s 系 t=(%.4f, %.4f, %.4f) rpy=(%.2f, %.2f, %.2f)°"
+              % (args.link, args.frame, fk.position.x, fk.position.y, fk.position.z,
+                 math.degrees(roll), math.degrees(pitch), math.degrees(yaw)))
+        print("    请与另一窗口的  ros2 run tf2_ros tf2_echo %s %s  逐位比对"
+              % (args.frame, args.link))
+        node.destroy_node()
+        rclpy.shutdown()
+        return
 
     # ---- 2) IK
     ik_name, ik_type = wait_service(node, "/compute_ik", ["ComputeIK", "GetPositionIK"])
