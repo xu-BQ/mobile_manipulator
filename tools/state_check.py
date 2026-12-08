@@ -57,12 +57,28 @@ def parse_list(text, n, what):
     return [float(p) for p in parts]
 
 
+def fix_dash_joints(argv):
+    """"--joints -2.87,..." 会被 argparse 当成另一个选项，改写成 --joints=-2.87,..."""
+    out, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--joints" and i + 1 < len(argv):
+            nxt = argv[i + 1]
+            if nxt.startswith("-") and "," in nxt:
+                out.append(a + "=" + nxt)
+                i += 2
+                continue
+        out.append(a)
+        i += 1
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description="MoveIt 碰撞合法性探针")
     ap.add_argument("--joints", default="", help="6 个关节值（逗号分隔）；不给则用当前状态")
     ap.add_argument("--group", default="", help="可选：限定规划组")
     ap.add_argument("--wait", type=float, default=8.0, help="等服务与 /joint_states 的上限")
-    args = ap.parse_args()
+    args = ap.parse_args(fix_dash_joints(sys.argv[1:]))
 
     rclpy.init()
     node = Node("state_check_tool")
@@ -101,22 +117,28 @@ def main():
         pos = [d[n] for n in names]
         print("改成：%s" % ", ".join("%s=%.4f" % (j, v) for j, v in zip(ARM_JOINTS, vals)))
 
-    # 2) 找服务
-    name, typ = find_srv(node, ["CheckStateValidity"])
-    if name is None:
-        print("【失败】没有 CheckStateValidity 服务；现有服务里带 valid 的：")
-        for n, t in node.get_service_names_and_types():
-            if "valid" in n.lower():
-                print("  %s  %s" % (n, t))
+    # 2) 找服务：直接试已知名字。
+    #    上一版是遍历 get_service_names_and_types 再匹配类型，结果 8 s 内一次都没命中，
+    #    而紧接着的兜底打印却看到了 /check_state_validity —— 图同步的时机问题，
+    #    不值得为它加等待逻辑，直接按名字试更省事。
+    srv_type = "moveit_msgs/srv/CheckStateValidity"
+    try:
+        cls = load_srv(srv_type)
+    except Exception as exc:
+        print("【失败】装不上 %s：%s" % (srv_type, exc))
         node.destroy_node()
         rclpy.shutdown()
         return 1
-    print("用服务 %s（%s）" % (name, typ))
 
-    cls = load_srv(typ)
-    cli = node.create_client(cls, name)
-    if not cli.wait_for_service(timeout_sec=5.0):
-        print("【失败】%s 不可用" % name)
+    cli = None
+    for cand in ("/check_state_validity", "/move_group/check_state_validity"):
+        c = node.create_client(cls, cand)
+        if c.wait_for_service(timeout_sec=args.wait):
+            cli = c
+            print("用服务 %s（%s）" % (cand, srv_type))
+            break
+    if cli is None:
+        print("【失败】/check_state_validity 与 /move_group/check_state_validity 都不在")
         node.destroy_node()
         rclpy.shutdown()
         return 1
