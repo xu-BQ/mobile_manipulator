@@ -7,7 +7,8 @@
 # 脚本假设：工作区在 ~/mobile_manipulator_ws，已 colcon build 过。
 # 全程约 3~4 分钟（仿真实时比 1:1，含启动等待）。
 
-set -u
+# 注意：不能用 set -u。/opt/ros/humble/setup.bash 会引用未定义变量
+# （AMENT_TRACE_SETUP_FILES 等），在 nounset 下会把整个脚本打断。
 WS=~/mobile_manipulator_ws
 PKG=$WS/src/mobile_manipulator
 W=$PKG/mobile_manipulator_description/worlds
@@ -32,13 +33,17 @@ ros2 daemon stop >/dev/null 2>&1
 sleep 1
 
 source /opt/ros/humble/setup.bash
-source "$WS/install/setup.bash"
+source "$WS/install/setup.bash" || { echo "【失败】install/setup.bash 不存在 —— 先 colcon build"; exit 1; }
 export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 
 say "1/9 起仿真（约 20 s）"
 setsid nohup ros2 launch mobile_manipulator_description base_gazebo.launch.py \
     > "$LOGPREFIX-base.log" 2>&1 < /dev/null &
 sleep 20
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ "$(ros2 control list_controllers 2>/dev/null | grep -c active)" -ge 4 ] && break
+    sleep 2
+done
 ros2 control list_controllers
 
 say "2/9 起 MoveIt（约 15 s）"
